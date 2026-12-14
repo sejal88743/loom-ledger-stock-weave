@@ -28,3 +28,6 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## LoomLedger architecture
+- Use TanStack Start file routes and Lovable Cloud for business records; enforce staff permissions in database policies, never in browser-only state.
