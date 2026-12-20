@@ -115,7 +115,7 @@ export type TakaStatus =
 
 export type StaffRole = "admin" | "manager" | "accountant" | "operator" | "viewer";
 
-export type ScanGeminiModel = "gemini-helium" | "gemini-4-hydrogen" | "gemini-3.5-flash-lite";
+export type ScanGeminiModel = "gemini-3.5-flash-lite" | "gemini-2.5-flash" | "gemini-1.5-flash";
 
 export interface AppPreferences {
   logoDataUrl: string;

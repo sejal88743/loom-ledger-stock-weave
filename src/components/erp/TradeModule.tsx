@@ -72,17 +72,17 @@ function blankLine(srNo: number): VoucherLineItem {
       srNo,
       itemId: "",
       itemCode: "",
-      itemName: "",
+      itemName: "75/72 SEMI DULL CREP",
       category: "Grey Fabric Stock",
       quality: "",
       design: "",
       colour: "",
-      hsn: "",
+      hsn: "5407",
       takaNumber: "",
       takaId: "",
       beamNumber: "",
       beamId: "",
-      unit: "Meter",
+      unit: "Kg",
       qty: 1,
       meter: 0,
       weight: 0,
@@ -160,7 +160,9 @@ export const TradeModule: React.FC<{
 
   // Trade (Purchase / Sales / Returns) Header State
   const [supplierInvNo, setSupplierInvNo] = useState("");
+  const [supplierChallanNo, setSupplierChallanNo] = useState("");
   const [supplierInvDate, setSupplierInvDate] = useState(todayISO());
+  const [commonRate, setCommonRate] = useState<number | "">("");
   const [salesType, setSalesType] = useState<"Credit" | "Cash">("Credit");
   const [taxMode, setTaxMode] = useState<"GST" | "Non-GST">("GST");
   const [paymentMode, setPaymentMode] = useState<"Credit" | "Cash" | "Bank">("Credit");
@@ -359,7 +361,9 @@ export const TradeModule: React.FC<{
     setPartyGstin("");
     setPartyStateCode(workspace?.stateCode || "24");
     setSupplierInvNo("");
+    setSupplierChallanNo("");
     setSupplierInvDate(todayISO());
+    setCommonRate("");
     setSalesType("Credit");
     setTaxMode("GST");
     setPaymentMode("Credit");
@@ -770,6 +774,7 @@ export const TradeModule: React.FC<{
     setPartyGstin(String(v.details["partyGstin"] || ""));
     setPartyStateCode(String(v.details["partyStateCode"] || workspace?.stateCode || "24"));
     setSupplierInvNo(String(v.details["supplierInvNo"] || ""));
+    setSupplierChallanNo(String(v.details["supplierChallanNo"] || ""));
     setSupplierInvDate(String(v.details["supplierInvDate"] || todayISO()));
     setSalesType((v.details["salesType"] as "Credit" | "Cash") || "Credit");
     setTaxMode((v.details["taxMode"] as "GST" | "Non-GST") || "GST");
@@ -1121,6 +1126,7 @@ export const TradeModule: React.FC<{
           partyGstin,
           partyStateCode,
           supplierInvNo,
+          supplierChallanNo,
           supplierInvDate,
           salesType,
           taxMode,
@@ -2160,10 +2166,20 @@ export const TradeModule: React.FC<{
               {(activeVType === "purchase" || activeVType === "purchase_return") && (
                 <>
                   <div>
-                    <Label className="text-xs">Supplier Challan / Inv No</Label>
+                    <Label className="text-xs">Supplier Invoice No *</Label>
                     <Input
                       value={supplierInvNo}
                       onChange={(e) => setSupplierInvNo(e.target.value)}
+                      placeholder="Inv No..."
+                      className="h-8 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Supplier Challan No *</Label>
+                    <Input
+                      value={supplierChallanNo}
+                      onChange={(e) => setSupplierChallanNo(e.target.value)}
+                      placeholder="Challan No..."
                       className="h-8 text-xs font-mono"
                     />
                   </div>
@@ -2250,6 +2266,57 @@ export const TradeModule: React.FC<{
                 </datalist>
               </div>
             </div>
+
+            {activeVType === "purchase" && (
+              <div className="flex flex-wrap items-center gap-2 rounded border bg-muted/30 px-3 py-2 text-xs font-medium">
+                <span className="text-primary font-semibold">
+                  ⚡ Same Rate for All Beams/Cartons in Challan:
+                </span>
+                <Input
+                  type="number"
+                  step="0.01"
+                  placeholder="Enter rate for all..."
+                  value={commonRate}
+                  onChange={(e) => {
+                    const val = e.target.value === "" ? "" : Number(e.target.value);
+                    setCommonRate(val);
+                    if (typeof val === "number" && !isNaN(val)) {
+                      setLines((p) =>
+                        p.map((ln) =>
+                          computeLineItemAmounts({ ...ln, rate: val }, isInterstate, isNonGst),
+                        ),
+                      );
+                    }
+                  }}
+                  className="h-8 w-32 text-xs font-mono text-right border-primary/50"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 text-xs font-semibold"
+                  onClick={() => {
+                    if (typeof commonRate === "number" && !isNaN(commonRate)) {
+                      setLines((p) =>
+                        p.map((ln) =>
+                          computeLineItemAmounts(
+                            { ...ln, rate: commonRate },
+                            isInterstate,
+                            isNonGst,
+                          ),
+                        ),
+                      );
+                      toast.success(
+                        `Applied rate ₹${commonRate} to all ${lines.length} items in challan.`,
+                      );
+                    } else {
+                      toast.error("Please enter a valid rate first.");
+                    }
+                  }}
+                >
+                  Apply Rate to All Rows
+                </Button>
+              </div>
+            )}
 
             {/* Line Item Table */}
             <div className="overflow-x-auto rounded border">
@@ -2341,10 +2408,10 @@ export const TradeModule: React.FC<{
                       <th className="p-1.5 text-left min-w-[170px]">Item / Yarn / Beam</th>
                       <th className="p-1.5 text-left min-w-[110px]">
                         {activeVType === "purchase" || activeVType === "purchase_order"
-                          ? "Beam No"
+                          ? "Beam / Carton No"
                           : "Taka"}
                       </th>
-                      <th className="p-1.5 text-left">Quality</th>
+                      {activeVType !== "purchase" && <th className="p-1.5 text-left">Quality</th>}
                       <th className="p-1.5 text-left w-20">HSN</th>
                       <th className="p-1.5 text-left w-24">Unit</th>
                       <th className="p-1.5 text-right w-16">Qty</th>
@@ -2354,13 +2421,27 @@ export const TradeModule: React.FC<{
                           : "Meter"}
                       </th>
                       <th className="p-1.5 text-right w-20">Net Wt (Kg)</th>
-                      <th className="p-1.5 text-right w-20">Rate</th>
-                      <th className="p-1.5 text-right w-14">Disc%</th>
-                      <th className="p-1.5 text-right w-24">Taxable</th>
-                      <th className="p-1.5 text-right w-14">GST%</th>
-                      <th className="p-1.5 text-right w-20">CGST</th>
-                      <th className="p-1.5 text-right w-20">SGST</th>
-                      <th className="p-1.5 text-right w-20">IGST</th>
+                      {activeVType !== "purchase" && (
+                        <th className="p-1.5 text-right w-20">Rate</th>
+                      )}
+                      {activeVType !== "purchase" && (
+                        <th className="p-1.5 text-right w-14">Disc%</th>
+                      )}
+                      {activeVType !== "purchase" && (
+                        <th className="p-1.5 text-right w-24">Taxable</th>
+                      )}
+                      {activeVType !== "purchase" && (
+                        <th className="p-1.5 text-right w-14">GST%</th>
+                      )}
+                      {activeVType !== "purchase" && (
+                        <th className="p-1.5 text-right w-20">CGST</th>
+                      )}
+                      {activeVType !== "purchase" && (
+                        <th className="p-1.5 text-right w-20">SGST</th>
+                      )}
+                      {activeVType !== "purchase" && (
+                        <th className="p-1.5 text-right w-20">IGST</th>
+                      )}
                       <th className="p-1.5 text-right w-24">Net Amt</th>
                       <th className="p-1.5 w-8"></th>
                     </tr>
@@ -2399,7 +2480,7 @@ export const TradeModule: React.FC<{
                             <Input
                               value={ln.beamNumber || ""}
                               onChange={(e) => updateLine(idx, { beamNumber: e.target.value })}
-                              placeholder="BM-..."
+                              placeholder="Beam/Carton No..."
                               className="h-7 text-[11px] font-mono px-1.5"
                             />
                           ) : (
@@ -2424,13 +2505,15 @@ export const TradeModule: React.FC<{
                             </select>
                           )}
                         </td>
-                        <td className="p-1">
-                          <Input
-                            value={ln.quality}
-                            onChange={(e) => updateLine(idx, { quality: e.target.value })}
-                            className="h-7 text-[11px] px-1.5"
-                          />
-                        </td>
+                        {activeVType !== "purchase" && (
+                          <td className="p-1">
+                            <Input
+                              value={ln.quality}
+                              onChange={(e) => updateLine(idx, { quality: e.target.value })}
+                              className="h-7 text-[11px] px-1.5"
+                            />
+                          </td>
+                        )}
                         <td className="p-1">
                           <Input
                             value={ln.hsn}
@@ -2472,53 +2555,60 @@ export const TradeModule: React.FC<{
                         <td className="p-1">
                           <Input
                             type="number"
-                            step="0.01"
+                            step="0.001"
                             value={ln.weight}
                             onChange={(e) => updateLine(idx, { weight: Number(e.target.value) })}
+                            placeholder="XXX.XXX"
                             className="h-7 text-[11px] text-right font-mono px-1.5"
                           />
                         </td>
-                        <td className="p-1">
-                          <Input
-                            type="number"
-                            step="0.01"
-                            value={ln.rate}
-                            onChange={(e) => updateLine(idx, { rate: Number(e.target.value) })}
-                            className="h-7 text-[11px] text-right font-mono px-1.5"
-                          />
-                        </td>
-                        <td className="p-1">
-                          <Input
-                            type="number"
-                            step="0.01"
-                            value={ln.discountPct}
-                            onChange={(e) =>
-                              updateLine(idx, { discountPct: Number(e.target.value) })
-                            }
-                            className="h-7 text-[11px] text-right font-mono px-1.5"
-                          />
-                        </td>
-                        <td className="p-1 text-right font-mono tabular-nums">
-                          {formatNumber(ln.taxableAmount)}
-                        </td>
-                        <td className="p-1">
-                          <Input
-                            type="number"
-                            step="0.5"
-                            value={ln.gstRate}
-                            onChange={(e) => updateLine(idx, { gstRate: Number(e.target.value) })}
-                            className="h-7 text-[11px] text-right font-mono px-1.5"
-                          />
-                        </td>
-                        <td className="p-1 text-right font-mono tabular-nums">
-                          {formatNumber(ln.cgst)}
-                        </td>
-                        <td className="p-1 text-right font-mono tabular-nums">
-                          {formatNumber(ln.sgst)}
-                        </td>
-                        <td className="p-1 text-right font-mono tabular-nums">
-                          {formatNumber(ln.igst)}
-                        </td>
+                        {activeVType !== "purchase" && (
+                          <>
+                            <td className="p-1">
+                              <Input
+                                type="number"
+                                step="0.01"
+                                value={ln.rate}
+                                onChange={(e) => updateLine(idx, { rate: Number(e.target.value) })}
+                                className="h-7 text-[11px] text-right font-mono px-1.5"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <Input
+                                type="number"
+                                step="0.01"
+                                value={ln.discountPct}
+                                onChange={(e) =>
+                                  updateLine(idx, { discountPct: Number(e.target.value) })
+                                }
+                                className="h-7 text-[11px] text-right font-mono px-1.5"
+                              />
+                            </td>
+                            <td className="p-1 text-right font-mono tabular-nums">
+                              {formatNumber(ln.taxableAmount)}
+                            </td>
+                            <td className="p-1">
+                              <Input
+                                type="number"
+                                step="0.5"
+                                value={ln.gstRate}
+                                onChange={(e) =>
+                                  updateLine(idx, { gstRate: Number(e.target.value) })
+                                }
+                                className="h-7 text-[11px] text-right font-mono px-1.5"
+                              />
+                            </td>
+                            <td className="p-1 text-right font-mono tabular-nums">
+                              {formatNumber(ln.cgst)}
+                            </td>
+                            <td className="p-1 text-right font-mono tabular-nums">
+                              {formatNumber(ln.sgst)}
+                            </td>
+                            <td className="p-1 text-right font-mono tabular-nums">
+                              {formatNumber(ln.igst)}
+                            </td>
+                          </>
+                        )}
                         <td className="p-1 text-right font-mono tabular-nums font-semibold">
                           {formatNumber(ln.netAmount)}
                         </td>
@@ -3973,6 +4063,57 @@ export const TradeModule: React.FC<{
                   </div>
                   <div className="text-[11px] text-muted-foreground">
                     Category: <strong className="uppercase">{purchaseScanDraft.docCategory}</strong>
+                  </div>
+                </div>
+
+                {/* Scan Totals Summary Bar */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-md bg-muted/50 p-2.5 font-mono text-xs border">
+                  <div>
+                    <span className="text-[10px] text-muted-foreground block">Total Count</span>
+                    <strong className="text-foreground">
+                      {purchaseScanDraft.items.length}{" "}
+                      {purchaseScanDraft.docCategory === "yarn_carton" ? "Cartons" : "Beams"}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-muted-foreground block">
+                      Total Weight (Wet)
+                    </span>
+                    <strong className="text-foreground">
+                      {round2(purchaseScanDraft.items.reduce((s, i) => s + (i.netWeight || 0), 0))}{" "}
+                      Kg
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-muted-foreground block">
+                      Total{" "}
+                      {purchaseScanDraft.docCategory === "yarn_carton" ? "Pcs (Cheese)" : "Meters"}
+                    </span>
+                    <strong className="text-foreground">
+                      {round2(
+                        purchaseScanDraft.items.reduce(
+                          (s, i) =>
+                            s +
+                            (purchaseScanDraft.docCategory === "yarn_carton"
+                              ? i.cheese || 0
+                              : i.beamMeter || 0),
+                          0,
+                        ),
+                      )}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-muted-foreground block">Taxable Amount</span>
+                    <strong className="text-foreground text-primary">
+                      {formatINR(
+                        round2(
+                          purchaseScanDraft.items.reduce(
+                            (s, i) => s + (i.netWeight || i.beamMeter || 0) * (i.rate || 0),
+                            0,
+                          ),
+                        ),
+                      )}
+                    </strong>
                   </div>
                 </div>
 

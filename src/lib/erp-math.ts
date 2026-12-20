@@ -1002,7 +1002,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   defaultChallanNote:
     "NO ANY WEAVING DEFECT GUARANTEE ON GREY SO CHECK AND SEND MILL... ONLY PRINT QUALITY",
   enableAiScan: true,
-  geminiModel: "gemini-helium",
+  geminiModel: "gemini-3.5-flash-lite",
   geminiApiKey: "",
   strictHsn5407ForSalesChallan: true,
   requireChallanForSales: true,
@@ -1027,10 +1027,10 @@ export function mergeAppPreferences(raw?: Record<string, unknown> | null): AppPr
   const src = raw ?? {};
   const rawModel = String(src["geminiModel"] ?? "");
   const geminiModel: ScanGeminiModel =
-    rawModel === "gemini-helium" ||
-    rawModel === "gemini-4-hydrogen" ||
-    rawModel === "gemini-3.5-flash-lite"
-      ? rawModel
+    rawModel === "gemini-3.5-flash-lite" ||
+    rawModel === "gemini-2.5-flash" ||
+    rawModel === "gemini-1.5-flash"
+      ? (rawModel as ScanGeminiModel)
       : DEFAULT_APP_PREFERENCES.geminiModel;
 
   const rawLayout = String(src["defaultInvoiceLayout"] ?? "");
