@@ -168,7 +168,7 @@
         "takaDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "status": {
           "type": "string",
-          "enum": ["Produced", "Quality Checking", "Approved", "Rejected", "In Stock", "Issued", "Sold", "Returned", "Damaged", "Cancelled"]
+          "enum": ["Produced", "Quality Checking", "Approved", "Rejected", "In Stock", "Issued", "Delivered", "Sold", "Returned", "Damaged", "Cancelled"]
         },
         "meter": { "type": "number" },
         "netWeight": { "type": "number" },

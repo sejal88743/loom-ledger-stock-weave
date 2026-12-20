@@ -73,7 +73,7 @@
   --chart-2: oklch(0.56 0.15 162.48);
   --chart-3: oklch(0.66 0.17 70.08);
   --chart-4: oklch(0.577 0.245 27.325);
-  --chart-5: oklch(0.52 0.14 220.0);
+  --chart-5: oklch(0.52 0.14 220);
   --sidebar: oklch(0.992 0.002 247.858);
   --sidebar-foreground: oklch(0.145 0.032 258.338);
   --sidebar-primary: oklch(0.425 0.165 262.48);
@@ -86,38 +86,38 @@
 
 .dark {
   color-scheme: dark;
-  --background: oklch(0.135 0.025 260.0);
+  --background: oklch(0.135 0.025 260);
   --foreground: oklch(0.97 0.005 247.858);
-  --card: oklch(0.18 0.028 260.0);
+  --card: oklch(0.18 0.028 260);
   --card-foreground: oklch(0.97 0.005 247.858);
-  --popover: oklch(0.18 0.028 260.0);
+  --popover: oklch(0.18 0.028 260);
   --popover-foreground: oklch(0.97 0.005 247.858);
-  --primary: oklch(0.62 0.18 258.0);
+  --primary: oklch(0.62 0.18 258);
   --primary-foreground: oklch(0.985 0.003 247.858);
-  --secondary: oklch(0.24 0.03 260.0);
+  --secondary: oklch(0.24 0.03 260);
   --secondary-foreground: oklch(0.97 0.005 247.858);
-  --muted: oklch(0.24 0.03 260.0);
+  --muted: oklch(0.24 0.03 260);
   --muted-foreground: oklch(0.704 0.03 256.788);
-  --accent: oklch(0.24 0.03 260.0);
+  --accent: oklch(0.24 0.03 260);
   --accent-foreground: oklch(0.97 0.005 247.858);
-  --destructive: oklch(0.64 0.21 24.0);
+  --destructive: oklch(0.64 0.21 24);
   --destructive-foreground: oklch(0.985 0.003 247.858);
   --border: oklch(1 0 0 / 11%);
   --input: oklch(1 0 0 / 16%);
-  --ring: oklch(0.62 0.18 258.0);
-  --chart-1: oklch(0.62 0.18 258.0);
+  --ring: oklch(0.62 0.18 258);
+  --chart-1: oklch(0.62 0.18 258);
   --chart-2: oklch(0.68 0.16 162.48);
   --chart-3: oklch(0.76 0.17 70.08);
-  --chart-4: oklch(0.64 0.21 24.0);
-  --chart-5: oklch(0.65 0.14 215.0);
-  --sidebar: oklch(0.16 0.026 260.0);
+  --chart-4: oklch(0.64 0.21 24);
+  --chart-5: oklch(0.65 0.14 215);
+  --sidebar: oklch(0.16 0.026 260);
   --sidebar-foreground: oklch(0.97 0.005 247.858);
-  --sidebar-primary: oklch(0.62 0.18 258.0);
+  --sidebar-primary: oklch(0.62 0.18 258);
   --sidebar-primary-foreground: oklch(0.985 0.003 247.858);
-  --sidebar-accent: oklch(0.24 0.03 260.0);
+  --sidebar-accent: oklch(0.24 0.03 260);
   --sidebar-accent-foreground: oklch(0.97 0.005 247.858);
   --sidebar-border: oklch(1 0 0 / 11%);
-  --sidebar-ring: oklch(0.62 0.18 258.0);
+  --sidebar-ring: oklch(0.62 0.18 258);
 }
 
 @layer base {
@@ -132,7 +132,10 @@
     -webkit-font-smoothing: antialiased;
   }
 
-  h1, h2, h3, h4 {
+  h1,
+  h2,
+  h3,
+  h4 {
     font-family: var(--font-display);
   }
 }
@@ -141,15 +144,72 @@
   font-variant-numeric: tabular-nums;
 }
 
+html[data-compact="true"] table th,
+html[data-compact="true"] table td {
+  padding-top: 0.35rem;
+  padding-bottom: 0.35rem;
+}
+
+@page {
+  size: A4 portrait;
+  margin: 6mm;
+}
+
 @media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
   .no-print {
     display: none !important;
   }
   .print-only {
     display: block !important;
   }
+  html,
   body {
     background: #ffffff !important;
     color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  body:has([role="dialog"]) .app-shell-root {
+    display: none !important;
+  }
+  .overflow-x-auto,
+  .overflow-y-auto,
+  .overflow-auto {
+    overflow: visible !important;
+    max-height: none !important;
+  }
+  [data-slot="dialog-overlay"] {
+    background: transparent !important;
+    position: static !important;
+  }
+  [data-slot="dialog-content"],
+  [role="dialog"] {
+    position: static !important;
+    transform: none !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  .challan-a4-sheet {
+    width: 100% !important;
+    max-width: 198mm !important;
+    margin: 0 auto !important;
+    page-break-inside: avoid !important;
+  }
+  .challan-half-copy {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
   }
 }

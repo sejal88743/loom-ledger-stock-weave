@@ -243,7 +243,7 @@ service cloud.firestore {
         isValidId(data.ownerId) &&
         data.takaNumber is string && data.takaNumber.size() >= 1 && data.takaNumber.size() <= 64 &&
         isValidDateStr(data.takaDate) &&
-        data.status in ['Produced', 'Quality Checking', 'Approved', 'Rejected', 'In Stock', 'Issued', 'Sold', 'Returned', 'Damaged', 'Cancelled'] &&
+        data.status in ['Produced', 'Quality Checking', 'Approved', 'Rejected', 'In Stock', 'Issued', 'Delivered', 'Sold', 'Returned', 'Damaged', 'Cancelled'] &&
         data.meter is number && data.meter >= 0 &&
         data.netWeight is number && data.netWeight >= 0 &&
         data.averageWet is number && data.averageWet >= 0 &&
@@ -387,7 +387,8 @@ service cloud.firestore {
     match /workspaces/{workspaceId} {
       allow get: if isValidId(workspaceId) && (
         isAdmin() ||
-        (isVerified() && existing().ownerId == request.auth.uid) ||
+        (isVerified() && resource == null && workspaceId == ('ws_' + request.auth.uid)) ||
+        (isVerified() && resource != null && resource.data.ownerId == request.auth.uid) ||
         isActiveStaff(workspaceId)
       );
       allow list: if isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
@@ -443,7 +444,7 @@ service cloud.firestore {
       // 5. Masters
       match /masters/{masterId} {
         allow get: if isValidId(workspaceId) && isValidId(masterId) && canAccessWorkspace(workspaceId);
-        allow list: if isValidId(workspaceId) && (isAdmin() || isWorkspaceOwner(workspaceId) || (isVerified() && resource.data.ownerId == request.auth.uid) || isActiveStaff(workspaceId));
+        allow list: if isValidId(workspaceId) && canAccessWorkspace(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(masterId) &&
           isValidMaster(incoming(), workspaceId, masterId) &&
           incoming().ownerId == request.auth.uid &&
@@ -469,7 +470,7 @@ service cloud.firestore {
       // 6. Vouchers
       match /vouchers/{voucherId} {
         allow get: if isValidId(workspaceId) && isValidId(voucherId) && canAccessWorkspace(workspaceId);
-        allow list: if isValidId(workspaceId) && (isAdmin() || isWorkspaceOwner(workspaceId) || (isVerified() && resource.data.ownerId == request.auth.uid) || isActiveStaff(workspaceId));
+        allow list: if isValidId(workspaceId) && canAccessWorkspace(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(voucherId) &&
           isValidVoucher(incoming(), workspaceId, voucherId) &&
           incoming().ownerId == request.auth.uid &&
@@ -501,7 +502,7 @@ service cloud.firestore {
       // 7. Beams
       match /beams/{beamId} {
         allow get: if isValidId(workspaceId) && isValidId(beamId) && canAccessWorkspace(workspaceId);
-        allow list: if isValidId(workspaceId) && (isAdmin() || isWorkspaceOwner(workspaceId) || (isVerified() && resource.data.ownerId == request.auth.uid) || isActiveStaff(workspaceId));
+        allow list: if isValidId(workspaceId) && canAccessWorkspace(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(beamId) &&
           isValidBeam(incoming(), workspaceId, beamId) &&
           incoming().ownerId == request.auth.uid &&
@@ -532,7 +533,7 @@ service cloud.firestore {
       // 8. Takas
       match /takas/{takaId} {
         allow get: if isValidId(workspaceId) && isValidId(takaId) && canAccessWorkspace(workspaceId);
-        allow list: if isValidId(workspaceId) && (isAdmin() || isWorkspaceOwner(workspaceId) || (isVerified() && resource.data.ownerId == request.auth.uid) || isActiveStaff(workspaceId));
+        allow list: if isValidId(workspaceId) && canAccessWorkspace(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(takaId) &&
           isValidTaka(incoming(), workspaceId, takaId) &&
           incoming().ownerId == request.auth.uid &&
@@ -563,20 +564,20 @@ service cloud.firestore {
       // 9. Stock Ledger
       match /stock_ledger/{ledgerId} {
         allow get: if isValidId(workspaceId) && isValidId(ledgerId) && canAccessWorkspace(workspaceId);
-        allow list: if isValidId(workspaceId) && (isAdmin() || isWorkspaceOwner(workspaceId) || (isVerified() && resource.data.ownerId == request.auth.uid) || isActiveStaff(workspaceId));
+        allow list: if isValidId(workspaceId) && canAccessWorkspace(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(ledgerId) &&
           isValidStockLedger(incoming(), workspaceId, ledgerId) &&
           incoming().ownerId == request.auth.uid &&
           incoming().createdAt == request.time &&
           canWriteWorkspace(workspaceId);
         allow update: if false;
-        allow delete: if isValidId(workspaceId) && isValidId(ledgerId) && canManageWorkspaceAdmin(workspaceId);
+        allow delete: if isValidId(workspaceId) && isValidId(ledgerId) && canWriteWorkspace(workspaceId);
       }
 
       // 10. Double-Entry Accounting Ledger
       match /ledger_entries/{entryId} {
         allow get: if isValidId(workspaceId) && isValidId(entryId) && canAccessWorkspace(workspaceId);
-        allow list: if isValidId(workspaceId) && (isAdmin() || isWorkspaceOwner(workspaceId) || (isVerified() && resource.data.ownerId == request.auth.uid) || isActiveStaff(workspaceId));
+        allow list: if isValidId(workspaceId) && canAccessWorkspace(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(entryId) &&
           isValidLedgerEntry(incoming(), workspaceId, entryId) &&
           incoming().ownerId == request.auth.uid &&
@@ -593,13 +594,13 @@ service cloud.firestore {
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['reconciled', 'narration'])
           );
-        allow delete: if isValidId(workspaceId) && isValidId(entryId) && canManageWorkspaceAdmin(workspaceId);
+        allow delete: if isValidId(workspaceId) && isValidId(entryId) && canWriteWorkspace(workspaceId);
       }
 
       // 11. Operations (Production, Job Work, QC, Dispatch, GST 2A/2B, Docs, Notifications, Audit Logs)
       match /operations/{opId} {
         allow get: if isValidId(workspaceId) && isValidId(opId) && canAccessWorkspace(workspaceId);
-        allow list: if isValidId(workspaceId) && (isAdmin() || isWorkspaceOwner(workspaceId) || (isVerified() && resource.data.ownerId == request.auth.uid) || isActiveStaff(workspaceId));
+        allow list: if isValidId(workspaceId) && canAccessWorkspace(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(opId) &&
           isValidOperation(incoming(), workspaceId, opId) &&
           incoming().ownerId == request.auth.uid &&
@@ -625,7 +626,7 @@ service cloud.firestore {
       // 12. Sequential Counters
       match /counters/{counterId} {
         allow get: if isValidId(workspaceId) && isValidId(counterId) && canAccessWorkspace(workspaceId);
-        allow list: if isValidId(workspaceId) && (isAdmin() || isWorkspaceOwner(workspaceId) || (isVerified() && resource.data.ownerId == request.auth.uid) || isActiveStaff(workspaceId));
+        allow list: if isValidId(workspaceId) && canAccessWorkspace(workspaceId);
         allow create: if isValidId(workspaceId) && isValidId(counterId) &&
           isValidCounter(incoming(), workspaceId, counterId) &&
           incoming().ownerId == request.auth.uid &&
