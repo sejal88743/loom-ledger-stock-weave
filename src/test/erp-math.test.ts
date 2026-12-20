@@ -424,13 +424,13 @@ describe("Textile ERP Math & Double-Entry Accounting Invariants", () => {
       primaryColor: "#047857",
       challanAccentColor: "not-a-hex",
       challanCopiesPerA4: 1,
-      enabledModules: { job_work: false },
+      enabledModules: { beam: false },
     });
     expect(prefs.geminiModel).toBe("gemini-4-hydrogen");
     expect(prefs.primaryColor).toBe("#047857");
     expect(prefs.challanAccentColor).toBe("#1d4ed8");
     expect(prefs.challanCopiesPerA4).toBe(1);
-    expect(prefs.enabledModules.job_work).toBe(false);
+    expect(prefs.enabledModules.beam).toBe(false);
     expect(prefs.enabledModules.taka).toBe(true);
   });
 

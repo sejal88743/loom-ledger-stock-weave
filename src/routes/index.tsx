@@ -50,12 +50,10 @@ function LoomLedgerApp() {
         activeModule === "taka" ||
         activeModule === "stock" ||
         activeModule === "production" ||
-        activeModule === "job_work" ||
         activeModule === "quality_control" ||
         activeModule === "dispatch") && <TextileOpsModule mode={activeModule} />}
       {(activeModule === "reports" ||
         activeModule === "barcode" ||
-        activeModule === "documents" ||
         activeModule === "notifications" ||
         activeModule === "settings" ||
         activeModule === "backup") && (

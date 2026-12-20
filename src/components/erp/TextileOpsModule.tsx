@@ -34,8 +34,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
-type OpsMode =
-  "beam" | "taka" | "stock" | "production" | "job_work" | "quality_control" | "dispatch";
+type OpsMode = "beam" | "taka" | "stock" | "production" | "quality_control" | "dispatch";
 
 const BEAM_STATUSES: BeamStatus[] = [
   "New",
@@ -2307,8 +2306,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         `Loom ${String(o.details["machine"] || "")} · Beam ${String(o.details["beamNumber"] || "")} · ${Number(o.details["meterProduced"] ?? 0)} m (${Number(o.details["efficiencyPct"] ?? 0)}% eff)${
                           linkedTaka ? ` · Taka ${linkedTaka.takaNumber}` : ""
                         }`}
-                      {mode === "job_work" &&
-                        `${String(o.details["jobWorker"] || "")} · ${String(o.details["process"] || "")} · Issued ${Number(o.details["issuedMeter"] ?? 0)} m / Recd ${Number(o.details["receivedMeter"] ?? 0)} m`}
                       {mode === "quality_control" &&
                         `Taka ${String(o.details["takaNumber"] || "")} · Grade ${String(o.details["grade"] || "A")} · Defects: ${String(o.details["defects"] || "None")}`}
                       {mode === "dispatch" &&
@@ -2510,64 +2507,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     />
                     Auto-create Taka & deduct Beam balance meter
                   </label>
-                </div>
-              </>
-            )}
-
-            {mode === "job_work" && (
-              <>
-                <div>
-                  <Label className="text-xs">Job Worker</Label>
-                  <Input
-                    value={String(opForm["jobWorker"] || "")}
-                    onChange={(e) => setOpForm((p) => ({ ...p, jobWorker: e.target.value }))}
-                    className="h-8 text-xs"
-                  />
-                </div>
-                <div>
-                  <Label className="text-xs">Process</Label>
-                  <Input
-                    value={String(opForm["process"] || "")}
-                    onChange={(e) => setOpForm((p) => ({ ...p, process: e.target.value }))}
-                    className="h-8 text-xs"
-                  />
-                </div>
-                <div>
-                  <Label className="text-xs">Issued Meter</Label>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    value={Number(opForm["issuedMeter"] ?? 0)}
-                    onChange={(e) =>
-                      setOpForm((p) => ({ ...p, issuedMeter: Number(e.target.value) }))
-                    }
-                    className="h-8 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <Label className="text-xs">Received Meter</Label>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    value={Number(opForm["receivedMeter"] ?? 0)}
-                    onChange={(e) =>
-                      setOpForm((p) => ({ ...p, receivedMeter: Number(e.target.value) }))
-                    }
-                    className="h-8 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <Label className="text-xs">Status</Label>
-                  <select
-                    value={String(opForm["status"] || "Issued")}
-                    onChange={(e) => setOpForm((p) => ({ ...p, status: e.target.value }))}
-                    className="h-8 w-full rounded border bg-background px-2 text-xs"
-                  >
-                    <option value="Issued">Issued</option>
-                    <option value="In Process">In Process</option>
-                    <option value="Received">Received</option>
-                    <option value="Billed">Billed</option>
-                  </select>
                 </div>
               </>
             )}

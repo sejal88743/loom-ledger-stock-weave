@@ -14,12 +14,10 @@ export type MenuModuleId =
   | "taka"
   | "stock"
   | "production"
-  | "job_work"
   | "quality_control"
   | "dispatch"
   | "reports"
   | "barcode"
-  | "documents"
   | "notifications"
   | "settings"
   | "backup";
@@ -145,12 +143,10 @@ export interface AppPreferences {
     taka: boolean;
     stock: boolean;
     production: boolean;
-    job_work: boolean;
     quality_control: boolean;
     gst: boolean;
     accounts: boolean;
     barcode: boolean;
-    documents: boolean;
     notifications: boolean;
   };
 }

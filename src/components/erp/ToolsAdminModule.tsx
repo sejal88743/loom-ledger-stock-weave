@@ -54,7 +54,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-type ToolsMode = "reports" | "barcode" | "documents" | "notifications" | "settings" | "backup";
+type ToolsMode = "reports" | "barcode" | "notifications" | "settings" | "backup";
 
 const COLOR_PRESETS: Array<{ label: string; hex: string }> = [
   { label: "Royal Blue", hex: "#1d4ed8" },
@@ -73,12 +73,10 @@ const TOGGLEABLE_MODULES: Array<{
   { key: "taka", label: "Taka Management" },
   { key: "stock", label: "Stock & Inventory" },
   { key: "production", label: "Production Management" },
-  { key: "job_work", label: "Job Work Management" },
   { key: "quality_control", label: "Quality Control" },
   { key: "gst", label: "GST Management" },
   { key: "accounts", label: "Accounts & Finance" },
   { key: "barcode", label: "Barcode & Label" },
-  { key: "documents", label: "Document Management" },
   { key: "notifications", label: "Notifications" },
 ];
 
@@ -1041,134 +1039,6 @@ export const ToolsAdminModule: React.FC<{
               {qrImg && <img src={qrImg} alt="QR" className="h-16 w-16 shrink-0 border p-0.5" />}
             </div>
           ))}
-        </div>
-      </div>
-    );
-  }
-
-  // =========================================================================
-  // DOCUMENT MANAGEMENT
-  // =========================================================================
-  if (mode === "documents") {
-    const docs = operations.filter((o) => o.opType === "document");
-    const addDoc = async (e: React.FormEvent) => {
-      e.preventDefault();
-      if (!docTitle.trim()) return;
-      await saveOperation({
-        opType: "document",
-        refNumber: docRef || `DOC-${docs.length + 1}`,
-        opDate: todayISO(),
-        status: "Archived",
-        details: { title: docTitle, category: docCategory, link: docUrl },
-      });
-      toast.success("Document indexed");
-      setDocTitle("");
-      setDocRef("");
-      setDocUrl("");
-    };
-
-    return (
-      <div className="space-y-4">
-        <form
-          onSubmit={addDoc}
-          className="rounded-lg border bg-card p-4 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs"
-        >
-          <div>
-            <Label className="text-xs">Document Title *</Label>
-            <Input
-              value={docTitle}
-              onChange={(e) => setDocTitle(e.target.value)}
-              required
-              className="h-8 text-xs"
-            />
-          </div>
-          <div>
-            <Label className="text-xs">Voucher / Ref No</Label>
-            <Input
-              value={docRef}
-              onChange={(e) => setDocRef(e.target.value)}
-              className="h-8 text-xs font-mono"
-            />
-          </div>
-          <div>
-            <Label className="text-xs">Category</Label>
-            <Input
-              value={docCategory}
-              onChange={(e) => setDocCategory(e.target.value)}
-              className="h-8 text-xs"
-            />
-          </div>
-          <div className="flex items-end gap-2">
-            <div className="flex-1">
-              <Label className="text-xs">File URL / Drive Link</Label>
-              <Input
-                value={docUrl}
-                onChange={(e) => setDocUrl(e.target.value)}
-                className="h-8 text-xs"
-              />
-            </div>
-            <Button type="submit" size="sm" className="h-8 text-xs gap-1">
-              <Plus className="h-3.5 w-3.5" /> Add
-            </Button>
-          </div>
-        </form>
-
-        <div className="rounded-lg border bg-card overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="bg-muted/40 border-b text-muted-foreground">
-              <tr>
-                <th className="p-2.5 text-left">Date</th>
-                <th className="p-2.5 text-left">Ref No</th>
-                <th className="p-2.5 text-left">Title</th>
-                <th className="p-2.5 text-left">Category</th>
-                <th className="p-2.5 text-left">Link</th>
-                <th className="p-2.5 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {docs.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="p-8 text-center text-muted-foreground">
-                    <FolderArchive className="h-6 w-6 mx-auto mb-1 opacity-50" />
-                    No documents indexed yet.
-                  </td>
-                </tr>
-              ) : (
-                docs.map((d) => (
-                  <tr key={d.id}>
-                    <td className="p-2.5 font-mono">{d.opDate}</td>
-                    <td className="p-2.5 font-mono">{d.refNumber}</td>
-                    <td className="p-2.5 font-medium">{String(d.details["title"] || "")}</td>
-                    <td className="p-2.5">{String(d.details["category"] || "")}</td>
-                    <td className="p-2.5">
-                      {d.details["link"] ? (
-                        <a
-                          href={String(d.details["link"])}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-primary underline"
-                        >
-                          Open Link
-                        </a>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td className="p-2.5 text-right">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 text-destructive"
-                        onClick={() => void deleteOperation(d.id)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
         </div>
       </div>
     );

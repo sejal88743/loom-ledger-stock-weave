@@ -159,6 +159,7 @@ html[data-compact="true"] table td {
   * {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+    font-weight: 600 !important;
   }
   .no-print {
     display: none !important;
