@@ -118,6 +118,13 @@ function round2(n: number): number {
   return Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
 }
 
+function normalizeMachineNoDigits(raw: unknown): string {
+  const digits = String(raw ?? "").replace(/\D+/g, "");
+  if (!digits) return "";
+  const stripped = digits.replace(/^0+/, "");
+  return stripped || "";
+}
+
 export async function handleScanDocumentRequest(request: Request): Promise<Response> {
   if (request.method === "GET") {
     const url = new URL(request.url);
@@ -249,7 +256,7 @@ export async function handleScanDocumentRequest(request: Request): Promise<Respo
     mode === "taka_slip"
       ? [
           "Extract all textile Taka / Loom production roll rows or Srl/Meters rows from this slip, register, barcode tag, or PDF.",
-          "For every row return: serialNo (taka serial/taka no/srl as string), machineNo (loom/machine number if printed else empty string), meter (numeric meters), netWeight (kg if present else 0), beamNo (beam number if printed else empty string), quality (fabric quality if printed else empty string).",
+          "For every row return: serialNo (taka serial/taka no/srl as string), machineNo (ONLY digits like '1', '21', '3', '5', '8', '9' with NO prefixes like M- or LM- and NO leading zeros; empty string if not visible), meter (numeric meters), netWeight (kg if present else 0), beamNo (beam number if printed else empty string), quality (fabric quality if printed else empty string).",
           "Return strict JSON matching the schema. Do not invent numbers that are not visible.",
         ].join(" ")
       : mode === "purchase_challan"
@@ -312,7 +319,7 @@ export async function handleScanDocumentRequest(request: Request): Promise<Respo
       const rows: ScannedTakaRow[] = rawRows
         .map((r, idx) => ({
           serialNo: String(r["serialNo"] ?? idx + 1).trim(),
-          machineNo: String(r["machineNo"] ?? "").trim(),
+          machineNo: normalizeMachineNoDigits(r["machineNo"]),
           meter: round2(Number(r["meter"] ?? 0)),
           netWeight: round2(Number(r["netWeight"] ?? 0)),
           beamNo: String(r["beamNo"] ?? "").trim(),

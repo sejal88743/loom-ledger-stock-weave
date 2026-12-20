@@ -61,6 +61,48 @@ function getDateRange(preset: DatePreset, customFrom: string, customTo: string, 
 
 const CHART_COLORS = ["#2563EB", "#16A34A", "#D97706", "#DC2626", "#0284C7", "#7C3AED"];
 
+const PRESET_LABELS: Record<DatePreset, string> = {
+  today: "Today",
+  yesterday: "Yday",
+  this_week: "Week",
+  this_month: "Month",
+  prev_month: "Prev",
+  fy: "FY",
+  custom: "Cust",
+};
+
+const FINANCE_CARD_COLORS = [
+  "from-blue-600 to-indigo-700 border-blue-400/40",
+  "from-emerald-600 to-teal-700 border-emerald-400/40",
+  "from-violet-600 to-purple-700 border-violet-400/40",
+  "from-rose-600 to-red-700 border-rose-400/40",
+  "from-amber-500 to-orange-600 border-amber-300/50",
+  "from-cyan-600 to-sky-700 border-cyan-400/40",
+] as const;
+
+const STOCK_CARD_COLORS = [
+  "from-indigo-600 to-blue-700 border-indigo-400/40",
+  "from-fuchsia-600 to-pink-700 border-fuchsia-400/40",
+  "from-teal-600 to-emerald-700 border-teal-400/40",
+  "from-orange-500 to-amber-600 border-orange-300/50",
+  "from-sky-600 to-blue-700 border-sky-400/40",
+  "from-purple-600 to-violet-700 border-purple-400/40",
+  "from-green-600 to-emerald-700 border-green-400/40",
+  "from-amber-500 to-yellow-600 border-amber-300/50",
+  "from-red-600 to-rose-700 border-red-400/40",
+  "from-pink-600 to-rose-600 border-pink-400/40",
+  "from-cyan-600 to-teal-700 border-cyan-400/40",
+] as const;
+
+const PRODUCTION_CARD_COLORS = [
+  "from-blue-600 to-cyan-700 border-blue-400/40",
+  "from-emerald-600 to-green-700 border-emerald-400/40",
+  "from-purple-600 to-indigo-700 border-purple-400/40",
+  "from-teal-600 to-cyan-700 border-teal-400/40",
+  "from-orange-500 to-red-600 border-orange-300/50",
+  "from-rose-600 to-pink-700 border-rose-400/40",
+] as const;
+
 export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void }> = ({
   onNavigate,
 }) => {
@@ -91,8 +133,6 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
     [preset, customFrom, customTo, today],
   );
 
-  const monthPrefix = today ? today.slice(0, 7) : "";
-
   const activeVouchers = useMemo(
     () => vouchers.filter((v) => v.status !== "cancelled" && v.status !== "draft"),
     [vouchers],
@@ -103,103 +143,65 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
     [activeVouchers, range],
   );
 
-  // Financial Metrics
+  const rangeLedger = useMemo(
+    () => ledgerEntries.filter((l) => l.entryDate >= range.from && l.entryDate <= range.to),
+    [ledgerEntries, range],
+  );
+
+  const rangeOps = useMemo(
+    () => operations.filter((o) => o.opDate >= range.from && o.opDate <= range.to),
+    [operations, range],
+  );
+
+  const rangeTakas = useMemo(
+    () => takas.filter((t) => t.takaDate >= range.from && t.takaDate <= range.to),
+    [takas, range],
+  );
+
+  const rangeStockLedger = useMemo(
+    () => stockLedger.filter((sl) => sl.entryDate >= range.from && sl.entryDate <= range.to),
+    [stockLedger, range],
+  );
+
+  // Financial Metrics (strictly scoped to selected period)
   const financials = useMemo(() => {
     const sumType = (list: typeof activeVouchers, type: string) =>
       round2(list.filter((v) => v.voucherType === type).reduce((s, v) => s + v.grandTotal, 0));
 
-    const todayPurchase = sumType(
-      activeVouchers.filter((v) => v.voucherDate === today),
-      "purchase",
-    );
-    const todaySales = sumType(
-      activeVouchers.filter((v) => v.voucherDate === today),
-      "sales",
-    );
-    const monthlyPurchase = sumType(
-      activeVouchers.filter((v) => v.voucherDate.startsWith(monthPrefix)),
-      "purchase",
-    );
-    const monthlySales = sumType(
-      activeVouchers.filter((v) => v.voucherDate.startsWith(monthPrefix)),
-      "sales",
-    );
-    const totalSalesReturn = sumType(rangeVouchers, "sales_return");
-    const totalPurchaseReturn = sumType(rangeVouchers, "purchase_return");
+    const periodPurchase = sumType(rangeVouchers, "purchase");
+    const periodSales = sumType(rangeVouchers, "sales");
 
     const totalReceivable = round2(
-      activeVouchers
+      rangeVouchers
         .filter((v) => v.voucherType === "sales")
         .reduce((s, v) => s + v.balanceAmount, 0),
     );
     const totalPayable = round2(
-      activeVouchers
+      rangeVouchers
         .filter((v) => v.voucherType === "purchase")
         .reduce((s, v) => s + v.balanceAmount, 0),
     );
 
     const cashBalance = round2(
-      ledgerEntries
+      rangeLedger
         .filter((l) => l.accountGroup === "Cash")
         .reduce((s, l) => s + l.debit - l.credit, 0),
     );
     const bankBalance = round2(
-      ledgerEntries
+      rangeLedger
         .filter((l) => l.accountGroup === "Bank")
         .reduce((s, l) => s + l.debit - l.credit, 0),
     );
 
-    const totalExpenses = round2(
-      rangeVouchers
-        .filter((v) => v.voucherType === "expense")
-        .reduce((s, v) => s + v.grandTotal, 0),
-    );
-    const periodSales = sumType(rangeVouchers, "sales") - totalSalesReturn;
-    const periodPurchase = sumType(rangeVouchers, "purchase") - totalPurchaseReturn;
-    const netProfit = round2(periodSales - periodPurchase - totalExpenses);
-
-    const gstPayable = round2(
-      rangeVouchers
-        .filter((v) => v.voucherType === "sales")
-        .reduce(
-          (s, v) =>
-            s +
-            Number(v.details?.["cgstTotal"] ?? 0) +
-            Number(v.details?.["sgstTotal"] ?? 0) +
-            Number(v.details?.["igstTotal"] ?? 0),
-          0,
-        ),
-    );
-    const gstReceivable = round2(
-      rangeVouchers
-        .filter((v) => v.voucherType === "purchase")
-        .reduce(
-          (s, v) =>
-            s +
-            Number(v.details?.["cgstTotal"] ?? 0) +
-            Number(v.details?.["sgstTotal"] ?? 0) +
-            Number(v.details?.["igstTotal"] ?? 0),
-          0,
-        ),
-    );
-
     return {
-      todayPurchase,
-      todaySales,
-      monthlyPurchase,
-      monthlySales,
-      totalSalesReturn,
-      totalPurchaseReturn,
+      periodPurchase,
+      periodSales,
       totalReceivable,
       totalPayable,
       cashBalance,
       bankBalance,
-      totalExpenses,
-      netProfit,
-      gstPayable,
-      gstReceivable,
     };
-  }, [activeVouchers, ledgerEntries, monthPrefix, rangeVouchers, today]);
+  }, [rangeLedger, rangeVouchers]);
 
   // Item-wise Yarn & Grey Stock + Usage (Finished Fabric removed per workflow)
   const itemWiseStock = useMemo(
@@ -261,54 +263,33 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
     };
   }, [activeVouchers, beams, itemStockMap, itemWiseStock, masters, operations, takas]);
 
-  // Production Metrics
+  // Production Metrics (strictly scoped to selected period)
   const production = useMemo(() => {
-    const prodOps = operations.filter((o) => o.opType === "production");
-    const todayProd = round2(
-      prodOps
-        .filter((o) => o.opDate === today)
-        .reduce((s, o) => s + Number(o.details?.["meterProduced"] ?? 0), 0),
-    );
-    const monthlyProd = round2(
-      prodOps
-        .filter((o) => o.opDate.startsWith(monthPrefix))
-        .reduce((s, o) => s + Number(o.details?.["meterProduced"] ?? 0), 0),
+    const prodOps = rangeOps.filter((o) => o.opType === "production");
+    const periodProd = round2(
+      prodOps.reduce((s, o) => s + Number(o.details?.["meterProduced"] ?? 0), 0),
     );
     const totalMeterProduced = round2(
-      prodOps.reduce((s, o) => s + Number(o.details?.["meterProduced"] ?? 0), 0) +
-        takas.reduce((s, t) => s + Number(t.meter || 0), 0),
+      periodProd + rangeTakas.reduce((s, t) => s + Number(t.meter || 0), 0),
     );
-    const totalTakaProduced = takas.length;
+    const totalTakaProduced = rangeTakas.length;
     const activeMachines = new Set(
       prodOps.map((o) => String(o.details?.["machineNumber"] || "")).filter(Boolean),
     ).size;
     const activeBeams = beams.filter((b) => b.status === "Running").length;
-    const jobWorkPending = operations.filter(
-      (o) => o.opType === "job_work" && o.status !== "Completed",
-    ).length;
-
-    const effList = prodOps
-      .map((o) => Number(o.details?.["efficiencyPct"] ?? 0))
-      .filter((n) => n > 0);
-    const efficiency = effList.length
-      ? round2(effList.reduce((a, b) => a + b, 0) / effList.length)
-      : 0;
     const totalWaste = prodOps.reduce((s, o) => s + Number(o.details?.["wastageKg"] ?? 0), 0);
     const totalWeight = prodOps.reduce((s, o) => s + Number(o.details?.["weightKg"] ?? 0), 0);
     const wastagePct = totalWeight > 0 ? round2((totalWaste / totalWeight) * 100) : 0;
 
     return {
-      todayProd,
-      monthlyProd,
+      periodProd,
       totalMeterProduced,
       totalTakaProduced,
       activeMachines,
       activeBeams,
-      jobWorkPending,
-      efficiency,
       wastagePct,
     };
-  }, [beams, monthPrefix, operations, takas, today]);
+  }, [beams, rangeOps, rangeTakas]);
 
   // Chart Series
   const monthlySeries = useMemo(() => {
@@ -348,12 +329,12 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
       string,
       { date: string; meters: number; stockIn: number; stockOut: number }
     >();
-    for (const o of operations.filter((op) => op.opType === "production")) {
+    for (const o of rangeOps.filter((op) => op.opType === "production")) {
       const curr = map.get(o.opDate) ?? { date: o.opDate, meters: 0, stockIn: 0, stockOut: 0 };
       curr.meters = round2(curr.meters + Number(o.details?.["meterProduced"] ?? 0));
       map.set(o.opDate, curr);
     }
-    for (const sl of stockLedger) {
+    for (const sl of rangeStockLedger) {
       const curr = map.get(sl.entryDate) ?? {
         date: sl.entryDate,
         meters: 0,
@@ -365,7 +346,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
       map.set(sl.entryDate, curr);
     }
     return [...map.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
-  }, [operations, stockLedger]);
+  }, [rangeOps, rangeStockLedger]);
 
   const topCustomers = useMemo(() => {
     const map = new Map<string, number>();
@@ -417,10 +398,10 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
             a.voucherDate || a.opDate || a.entryDate || "",
           ),
         )
-        .slice(0, 6);
+        .slice(0, 10);
 
     if (activityTab === "purchases")
-      return sortDesc(activeVouchers.filter((v) => v.voucherType === "purchase")).map((v) => ({
+      return sortDesc(rangeVouchers.filter((v) => v.voucherType === "purchase")).map((v) => ({
         date: v.voucherDate,
         ref: v.voucherNumber,
         party: v.partyName || "-",
@@ -428,7 +409,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         status: v.status,
       }));
     if (activityTab === "sales")
-      return sortDesc(activeVouchers.filter((v) => v.voucherType === "sales")).map((v) => ({
+      return sortDesc(rangeVouchers.filter((v) => v.voucherType === "sales")).map((v) => ({
         date: v.voucherDate,
         ref: v.voucherNumber,
         party: v.partyName || "-",
@@ -436,7 +417,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         status: v.status,
       }));
     if (activityTab === "challans")
-      return sortDesc(activeVouchers.filter((v) => v.voucherType === "challan")).map((v) => ({
+      return sortDesc(rangeVouchers.filter((v) => v.voucherType === "challan")).map((v) => ({
         date: v.voucherDate,
         ref: v.voucherNumber,
         party: v.partyName || "-",
@@ -446,7 +427,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         status: v.status,
       }));
     if (activityTab === "receipts")
-      return sortDesc(activeVouchers.filter((v) => v.voucherType === "receipt")).map((v) => ({
+      return sortDesc(rangeVouchers.filter((v) => v.voucherType === "receipt")).map((v) => ({
         date: v.voucherDate,
         ref: v.voucherNumber,
         party: v.partyName || "-",
@@ -454,7 +435,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         status: v.status,
       }));
     if (activityTab === "payments")
-      return sortDesc(activeVouchers.filter((v) => v.voucherType === "payment")).map((v) => ({
+      return sortDesc(rangeVouchers.filter((v) => v.voucherType === "payment")).map((v) => ({
         date: v.voucherDate,
         ref: v.voucherNumber,
         party: v.partyName || "-",
@@ -462,46 +443,46 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         status: v.status,
       }));
     if (activityTab === "production")
-      return sortDesc(operations.filter((o) => o.opType === "production")).map((o) => ({
+      return sortDesc(rangeOps.filter((o) => o.opType === "production")).map((o) => ({
         date: o.opDate,
         ref: o.refNumber,
         party: String(o.details?.["machineNumber"] || "-"),
         amount: `${formatNumber(Number(o.details?.["meterProduced"] ?? 0))} m`,
         status: o.status,
       }));
-    return sortDesc(stockLedger).map((sl) => ({
+    return sortDesc(rangeStockLedger).map((sl) => ({
       date: sl.entryDate,
       ref: sl.voucherNumber,
       party: sl.itemName,
       amount: sl.stockIn > 0 ? `+${sl.stockIn}` : `-${sl.stockOut}`,
       status: sl.voucherType,
     }));
-  }, [activeVouchers, activityTab, operations, stockLedger]);
+  }, [activityTab, rangeOps, rangeStockLedger, rangeVouchers]);
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col gap-[10px]">
       {/* Date Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-3">
-        <div className="flex flex-wrap items-center gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-[6px] rounded-lg border border-blue-200/80 dark:border-blue-800/50 bg-gradient-to-r from-blue-50 via-indigo-50/60 to-violet-50/60 dark:from-blue-950/40 dark:via-indigo-950/30 dark:to-violet-950/30 p-[6px]">
+        <div className="grid grid-cols-4 sm:flex sm:flex-wrap items-center gap-1 w-full sm:w-auto">
           {(
             [
               ["today", "Today"],
-              ["yesterday", "Yesterday"],
-              ["this_week", "This Week"],
-              ["this_month", "This Month"],
-              ["prev_month", "Previous Month"],
-              ["fy", "Financial Year"],
-              ["custom", "Custom Range"],
+              ["yesterday", "Yday"],
+              ["this_week", "Week"],
+              ["this_month", "Month"],
+              ["prev_month", "Prev"],
+              ["fy", "FY"],
+              ["custom", "Cust"],
             ] as [DatePreset, string][]
           ).map(([key, label]) => (
             <button
               key={key}
               type="button"
               onClick={() => setPreset(key)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`rounded px-1 h-6 text-[10px] font-medium transition-colors whitespace-nowrap text-center truncate ${
                 preset === key
                   ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                  : "bg-muted/60 text-muted-foreground hover:bg-accent hover:text-foreground"
               }`}
             >
               {label}
@@ -510,61 +491,70 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         </div>
 
         {preset === "custom" && (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1">
             <Input
               type="date"
               value={customFrom}
               onChange={(e) => setCustomFrom(e.target.value)}
-              className="h-8 w-36 text-xs"
+              className="h-6 w-28 text-[10px]"
             />
-            <span className="text-xs text-muted-foreground">to</span>
+            <span className="text-[10px] text-muted-foreground">-</span>
             <Input
               type="date"
               value={customTo}
               onChange={(e) => setCustomTo(e.target.value)}
-              className="h-8 w-36 text-xs"
+              className="h-6 w-28 text-[10px]"
             />
           </div>
         )}
 
-        <div className="flex items-center gap-2">
-          <Button size="sm" variant="outline" onClick={() => onNavigate("purchase")}>
-            + Purchase
+        <div className="flex items-center gap-1">
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-6 text-[10px] px-1"
+            onClick={() => onNavigate("purchase")}
+          >
+            + Pur
           </Button>
-          <Button size="sm" variant="outline" onClick={() => onNavigate("challan")}>
-            + Challan
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-6 text-[10px] px-1"
+            onClick={() => onNavigate("challan")}
+          >
+            + Chln
           </Button>
         </div>
       </div>
 
       {/* Section A: Financial Cards */}
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-foreground">Financial Overview</h2>
-          <span className="text-xs text-muted-foreground font-mono tabular-nums">
+      <section className="flex flex-col gap-[6px]">
+        <div className="flex items-center justify-between px-[4px]">
+          <h2 className="text-xs sm:text-sm font-bold text-foreground">
+            Finance · {PRESET_LABELS[preset]}
+          </h2>
+          <span className="text-[10px] sm:text-xs text-muted-foreground font-mono tabular-nums">
             {range.from} / {range.to}
           </span>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-7 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-[8px]">
           {[
-            ["Today's Purchase", formatINR(financials.todayPurchase)],
-            ["Today's Sales", formatINR(financials.todaySales)],
-            ["Monthly Purchase", formatINR(financials.monthlyPurchase)],
-            ["Monthly Sales", formatINR(financials.monthlySales)],
-            ["Sales Return", formatINR(financials.totalSalesReturn)],
-            ["Purchase Return", formatINR(financials.totalPurchaseReturn)],
-            ["Total Receivable", formatINR(financials.totalReceivable)],
-            ["Total Payable", formatINR(financials.totalPayable)],
-            ["Cash Balance", formatINR(financials.cashBalance)],
-            ["Bank Balance", formatINR(financials.bankBalance)],
-            ["Total Expenses", formatINR(financials.totalExpenses)],
-            ["Net Profit", formatINR(financials.netProfit)],
-            ["GST Payable", formatINR(financials.gstPayable)],
-            ["GST Receivable", formatINR(financials.gstReceivable)],
-          ].map(([label, val]) => (
-            <div key={label} className="rounded-lg border bg-card p-3">
-              <div className="text-[11px] font-medium text-muted-foreground truncate">{label}</div>
-              <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-foreground">
+            ["Pur", formatINR(financials.periodPurchase)],
+            ["Sale", formatINR(financials.periodSales)],
+            ["Recv", formatINR(financials.totalReceivable)],
+            ["Payable", formatINR(financials.totalPayable)],
+            ["Cash", formatINR(financials.cashBalance)],
+            ["Bank", formatINR(financials.bankBalance)],
+          ].map(([label, val], idx) => (
+            <div
+              key={label}
+              className={`rounded-xl border bg-gradient-to-br ${FINANCE_CARD_COLORS[idx % FINANCE_CARD_COLORS.length]} text-white px-[12px] py-[12px] min-h-[78px] sm:min-h-[88px] flex flex-col justify-between shadow-sm min-w-0`}
+            >
+              <div className="text-[11px] sm:text-xs font-semibold text-white/85 uppercase tracking-wide truncate">
+                {label}
+              </div>
+              <div className="text-base sm:text-lg leading-tight font-bold font-mono tabular-nums text-white truncate">
                 {val}
               </div>
             </div>
@@ -572,128 +562,128 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         </div>
       </section>
 
-      {/* Section B & C: Inventory & Production Cards */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        <section className="space-y-2.5">
-          <h2 className="text-sm font-semibold text-foreground">Inventory &amp; Stock Status</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {[
-              ["Yarn Stock", `${formatNumber(inventory.yarnStock)} kg`],
-              ["Yarn Used", `${formatNumber(inventory.yarnUsed)} kg`],
-              ["Grey Fabric Stock", `${formatNumber(inventory.greyStock)} m`],
-              ["Grey Used / Issued", `${formatNumber(inventory.greyUsed)} m`],
-              ["Total Taka Stock", `${inventory.totalTakaStock} pcs`],
-              ["Total Beam Stock", `${inventory.totalBeamStock} beams`],
-              ["Stock Value", formatINR(inventory.stockValue)],
-              ["Low Stock Items", `${inventory.lowStock}`],
-              ["Out of Stock", `${inventory.outOfStock}`],
-              ["Pending Production", `${inventory.pendingProduction}`],
-              ["Pending Challan", `${inventory.pendingChallan}`],
-            ].map(([label, val]) => (
-              <div key={label} className="rounded-lg border bg-card p-3">
-                <div className="text-[11px] font-medium text-muted-foreground truncate">
-                  {label}
-                </div>
-                <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-foreground">
-                  {val}
-                </div>
+      {/* Section B: Stock & Inventory Cards */}
+      <section className="flex flex-col gap-[6px]">
+        <h2 className="text-xs sm:text-sm font-bold text-foreground px-[4px]">
+          Stock &amp; Inventory
+        </h2>
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6 gap-[8px]">
+          {[
+            ["Yarn Stk", `${formatNumber(inventory.yarnStock)} kg`],
+            ["Yarn Use", `${formatNumber(inventory.yarnUsed)} kg`],
+            ["Grey Stk", `${formatNumber(inventory.greyStock)} m`],
+            ["Grey Use", `${formatNumber(inventory.greyUsed)} m`],
+            ["Taka", `${inventory.totalTakaStock} pcs`],
+            ["Beam", `${inventory.totalBeamStock}`],
+            ["Value", formatINR(inventory.stockValue)],
+            ["Low Stk", `${inventory.lowStock}`],
+            ["Out Stk", `${inventory.outOfStock}`],
+            ["Pend Prd", `${inventory.pendingProduction}`],
+            ["Pend Chl", `${inventory.pendingChallan}`],
+          ].map(([label, val], idx) => (
+            <div
+              key={label}
+              className={`rounded-xl border bg-gradient-to-br ${STOCK_CARD_COLORS[idx % STOCK_CARD_COLORS.length]} text-white px-[12px] py-[12px] min-h-[76px] sm:min-h-[86px] flex flex-col justify-between shadow-sm min-w-0`}
+            >
+              <div className="text-[11px] sm:text-xs font-semibold text-white/85 uppercase tracking-wide truncate">
+                {label}
               </div>
-            ))}
-          </div>
-        </section>
+              <div className="text-base sm:text-lg leading-tight font-bold font-mono tabular-nums text-white truncate">
+                {val}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
 
-        <section className="space-y-2.5">
-          <h2 className="text-sm font-semibold text-foreground">
-            Production &amp; Loom Performance
-          </h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {[
-              ["Today's Production", `${formatNumber(production.todayProd)} m`],
-              ["Monthly Production", `${formatNumber(production.monthlyProd)} m`],
-              ["Total Meter Produced", `${formatNumber(production.totalMeterProduced)} m`],
-              ["Total Taka Produced", `${production.totalTakaProduced} takas`],
-              ["Active Machines", `${production.activeMachines}`],
-              ["Running Beams", `${production.activeBeams}`],
-              ["Job Work Pending", `${production.jobWorkPending}`],
-              ["Production Efficiency", `${formatNumber(production.efficiency, 1)}%`],
-              ["Wastage Percentage", `${formatNumber(production.wastagePct, 2)}%`],
-            ].map(([label, val]) => (
-              <div key={label} className="rounded-lg border bg-card p-3">
-                <div className="text-[11px] font-medium text-muted-foreground truncate">
-                  {label}
-                </div>
-                <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-foreground">
-                  {val}
-                </div>
+      {/* Section C: Production Cards */}
+      <section className="flex flex-col gap-[6px]">
+        <h2 className="text-xs sm:text-sm font-bold text-foreground px-[4px]">
+          Production · {PRESET_LABELS[preset]}
+        </h2>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-[8px]">
+          {[
+            ["Prod", `${formatNumber(production.periodProd)} m`],
+            ["Tot Mtr", `${formatNumber(production.totalMeterProduced)} m`],
+            ["Takas", `${production.totalTakaProduced}`],
+            ["Looms", `${production.activeMachines}`],
+            ["Run Bm", `${production.activeBeams}`],
+            ["Waste %", `${formatNumber(production.wastagePct, 2)}%`],
+          ].map(([label, val], idx) => (
+            <div
+              key={label}
+              className={`rounded-xl border bg-gradient-to-br ${PRODUCTION_CARD_COLORS[idx % PRODUCTION_CARD_COLORS.length]} text-white px-[12px] py-[12px] min-h-[76px] sm:min-h-[86px] flex flex-col justify-between shadow-sm min-w-0`}
+            >
+              <div className="text-[11px] sm:text-xs font-semibold text-white/85 uppercase tracking-wide truncate">
+                {label}
               </div>
-            ))}
-          </div>
-        </section>
-      </div>
+              <div className="text-base sm:text-lg leading-tight font-bold font-mono tabular-nums text-white truncate">
+                {val}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* Section B2: Item-wise Yarn & Grey Fabric Stock + Used Quantity */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="rounded-lg border bg-card p-4 space-y-3">
-          <div className="flex items-center justify-between border-b pb-2">
-            <div>
-              <h2 className="text-sm font-semibold text-foreground">
-                Item-wise Yarn Stock &amp; Usage
-              </h2>
-              <p className="text-[11px] text-muted-foreground">
-                Available yarn stock along with quantity used / issued
-              </p>
-            </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-[8px]">
+        <section className="rounded-xl border border-indigo-200 dark:border-indigo-800/60 bg-gradient-to-br from-indigo-50/90 to-blue-50/60 dark:from-indigo-950/35 dark:to-blue-950/20 p-[10px] flex flex-col gap-[6px] shadow-sm">
+          <div className="flex items-center justify-between border-b border-indigo-200/80 dark:border-indigo-800/50 pb-[4px]">
+            <h2 className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
+              Yarn Stock &amp; Use
+            </h2>
             <Button
               size="sm"
               variant="outline"
-              className="h-7 text-xs"
+              className="h-5 text-[10px] px-1"
               onClick={() => onNavigate("stock")}
             >
-              Stock Ledger
+              Ledger
             </Button>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
+          <div className="overflow-x-auto max-h-44 overflow-y-auto">
+            <table className="w-full text-[10px]">
               <thead>
                 <tr className="border-b text-left text-muted-foreground">
-                  <th className="py-2 pr-2 font-medium">Yarn Item</th>
-                  <th className="py-2 px-2 text-right font-medium">Total In</th>
-                  <th className="py-2 px-2 text-right font-medium">Used / Out</th>
-                  <th className="py-2 pl-2 text-right font-medium">Balance Stock</th>
+                  <th className="py-0.5 pr-1 font-medium">Item</th>
+                  <th className="py-0.5 px-1 text-right font-medium">In</th>
+                  <th className="py-0.5 px-1 text-right font-medium">Used</th>
+                  <th className="py-0.5 pl-1 text-right font-medium">Bal</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
                 {itemWiseStock.yarnItems.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="py-6 text-center text-muted-foreground">
-                      No Yarn Stock items yet. Scan Yarn Carton challan in Purchase or add in
-                      Masters.
+                    <td colSpan={4} className="py-2 text-center text-muted-foreground">
+                      No yarn stock yet.
                     </td>
                   </tr>
                 ) : (
                   itemWiseStock.yarnItems.map((row) => (
                     <tr key={row.key} className="hover:bg-muted/30">
-                      <td className="py-2 pr-2">
-                        <div className="font-medium text-foreground">{row.itemName}</div>
-                        <div className="text-[11px] text-muted-foreground">
+                      <td className="py-0.5 pr-1">
+                        <div className="font-medium text-foreground leading-tight truncate max-w-[140px]">
+                          {row.itemName}
+                        </div>
+                        <div className="text-[9px] text-muted-foreground leading-tight truncate max-w-[140px]">
                           {[row.itemCode, row.category].filter(Boolean).join(" · ")}
                         </div>
                       </td>
-                      <td className="py-2 px-2 text-right font-mono tabular-nums">
+                      <td className="py-0.5 px-1 text-right font-mono tabular-nums whitespace-nowrap">
                         {formatNumber(round2(row.opening + row.received))} {row.unit}
                       </td>
-                      <td className="py-2 px-2 text-right font-mono tabular-nums text-amber-600">
+                      <td className="py-0.5 px-1 text-right font-mono tabular-nums text-amber-600 whitespace-nowrap">
                         <div>
                           {formatNumber(row.used)} {row.unit}
                         </div>
                         {row.usedRefs.length > 0 && (
-                          <div className="text-[10px] text-muted-foreground truncate max-w-[130px] ml-auto">
-                            Used in: {row.usedRefs.slice(-2).join(", ")}
+                          <div className="text-[9px] text-muted-foreground truncate max-w-[100px] ml-auto">
+                            {row.usedRefs.slice(-2).join(", ")}
                           </div>
                         )}
                       </td>
                       <td
-                        className={`py-2 pl-2 text-right font-mono tabular-nums font-semibold ${
+                        className={`py-0.5 pl-1 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
                           row.available <= 0 ? "text-destructive" : "text-emerald-600"
                         }`}
                       >
@@ -707,66 +697,63 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
           </div>
         </section>
 
-        <section className="rounded-lg border bg-card p-4 space-y-3">
-          <div className="flex items-center justify-between border-b pb-2">
-            <div>
-              <h2 className="text-sm font-semibold text-foreground">
-                Item-wise Grey Fabric Stock &amp; Usage
-              </h2>
-              <p className="text-[11px] text-muted-foreground">
-                Available grey stock along with challan / sales usage
-              </p>
-            </div>
+        <section className="rounded-xl border border-teal-200 dark:border-teal-800/60 bg-gradient-to-br from-teal-50/90 to-emerald-50/60 dark:from-teal-950/35 dark:to-emerald-950/20 p-[10px] flex flex-col gap-[6px] shadow-sm">
+          <div className="flex items-center justify-between border-b border-teal-200/80 dark:border-teal-800/50 pb-[4px]">
+            <h2 className="text-xs font-bold text-teal-900 dark:text-teal-200">
+              Grey Stock &amp; Use
+            </h2>
             <Button
               size="sm"
               variant="outline"
-              className="h-7 text-xs"
+              className="h-5 text-[10px] px-1"
               onClick={() => onNavigate("taka")}
             >
-              Taka Stock
+              Taka
             </Button>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
+          <div className="overflow-x-auto max-h-44 overflow-y-auto">
+            <table className="w-full text-[10px]">
               <thead>
                 <tr className="border-b text-left text-muted-foreground">
-                  <th className="py-2 pr-2 font-medium">Grey Item / Quality</th>
-                  <th className="py-2 px-2 text-right font-medium">Total In</th>
-                  <th className="py-2 px-2 text-right font-medium">Used / Issued</th>
-                  <th className="py-2 pl-2 text-right font-medium">Balance Stock</th>
+                  <th className="py-0.5 pr-1 font-medium">Grey / Qual</th>
+                  <th className="py-0.5 px-1 text-right font-medium">In</th>
+                  <th className="py-0.5 px-1 text-right font-medium">Used</th>
+                  <th className="py-0.5 pl-1 text-right font-medium">Bal</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
                 {itemWiseStock.greyItems.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="py-6 text-center text-muted-foreground">
-                      No Grey Fabric items yet. Add Grey items in Masters or record Purchases.
+                    <td colSpan={4} className="py-2 text-center text-muted-foreground">
+                      No grey stock yet.
                     </td>
                   </tr>
                 ) : (
                   itemWiseStock.greyItems.map((row) => (
                     <tr key={row.key} className="hover:bg-muted/30">
-                      <td className="py-2 pr-2">
-                        <div className="font-medium text-foreground">{row.itemName}</div>
-                        <div className="text-[11px] text-muted-foreground">
+                      <td className="py-0.5 pr-1">
+                        <div className="font-medium text-foreground leading-tight truncate max-w-[140px]">
+                          {row.itemName}
+                        </div>
+                        <div className="text-[9px] text-muted-foreground leading-tight truncate max-w-[140px]">
                           {[row.itemCode, row.category].filter(Boolean).join(" · ")}
                         </div>
                       </td>
-                      <td className="py-2 px-2 text-right font-mono tabular-nums">
+                      <td className="py-0.5 px-1 text-right font-mono tabular-nums whitespace-nowrap">
                         {formatNumber(round2(row.opening + row.received))} {row.unit}
                       </td>
-                      <td className="py-2 px-2 text-right font-mono tabular-nums text-amber-600">
+                      <td className="py-0.5 px-1 text-right font-mono tabular-nums text-amber-600 whitespace-nowrap">
                         <div>
                           {formatNumber(row.used)} {row.unit}
                         </div>
                         {row.usedRefs.length > 0 && (
-                          <div className="text-[10px] text-muted-foreground truncate max-w-[130px] ml-auto">
-                            Used in: {row.usedRefs.slice(-2).join(", ")}
+                          <div className="text-[9px] text-muted-foreground truncate max-w-[100px] ml-auto">
+                            {row.usedRefs.slice(-2).join(", ")}
                           </div>
                         )}
                       </td>
                       <td
-                        className={`py-2 pl-2 text-right font-mono tabular-nums font-semibold ${
+                        className={`py-0.5 pl-1 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
                           row.available <= 0 ? "text-destructive" : "text-emerald-600"
                         }`}
                       >
@@ -782,26 +769,26 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
       </div>
 
       {/* Section D: Analytics Graphs */}
-      <section className="rounded-lg border bg-card p-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
-          <h2 className="text-sm font-semibold text-foreground">Business Analytics</h2>
-          <div className="flex flex-wrap gap-1">
+      <section className="rounded-xl border border-violet-200 dark:border-violet-800/60 bg-gradient-to-br from-violet-50/80 to-fuchsia-50/50 dark:from-violet-950/30 dark:to-fuchsia-950/20 p-[10px] flex flex-col gap-[6px] shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-[6px] border-b border-violet-200/80 dark:border-violet-800/50 pb-[6px]">
+          <h2 className="text-xs font-bold text-violet-900 dark:text-violet-200">Analytics</h2>
+          <div className="grid grid-cols-4 sm:flex gap-1 w-full sm:w-auto">
             {(
               [
-                ["trade", "Sales vs Purchase"],
-                ["cash_pl", "Cash Flow & P&L"],
-                ["prod_stock", "Production & Stock Movement"],
-                ["top_parties", "Top Customers, Suppliers & Items"],
+                ["trade", "Trade"],
+                ["cash_pl", "Cash/P&L"],
+                ["prod_stock", "Prod/Stk"],
+                ["top_parties", "Top"],
               ] as const
             ).map(([k, lbl]) => (
               <button
                 key={k}
                 type="button"
                 onClick={() => setChartTab(k)}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`rounded px-1 h-6 text-[10px] font-medium transition-colors whitespace-nowrap truncate ${
                   chartTab === k
                     ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-accent"
+                    : "bg-muted/60 text-muted-foreground hover:bg-accent"
                 }`}
               >
                 {lbl}
@@ -811,22 +798,22 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         </div>
 
         {chartTab === "trade" && (
-          <div className="h-72 w-full">
+          <div className="h-44 w-full">
             {!mounted || monthlySeries.length === 0 ? (
-              <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                Post Purchase or Sales vouchers to visualize Sales vs Purchase trends.
+              <div className="flex h-full items-center justify-center text-[11px] text-muted-foreground">
+                No Purchase or Sales vouchers yet.
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={monthlySeries}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                  <XAxis dataKey="period" tick={{ fontSize: 12 }} />
-                  <YAxis tick={{ fontSize: 12 }} />
+                  <XAxis dataKey="period" tick={{ fontSize: 10 }} />
+                  <YAxis tick={{ fontSize: 10 }} width={48} />
                   <Tooltip />
-                  <Legend />
-                  <Bar dataKey="sales" name="Sales" fill="#2563EB" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="purchase" name="Purchase" fill="#16A34A" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="expense" name="Expenses" fill="#D97706" radius={[4, 4, 0, 0]} />
+                  <Legend wrapperStyle={{ fontSize: 10 }} />
+                  <Bar dataKey="sales" name="Sales" fill="#2563EB" radius={[2, 2, 0, 0]} />
+                  <Bar dataKey="purchase" name="Purchase" fill="#16A34A" radius={[2, 2, 0, 0]} />
+                  <Bar dataKey="expense" name="Expenses" fill="#D97706" radius={[2, 2, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -834,37 +821,37 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         )}
 
         {chartTab === "cash_pl" && (
-          <div className="h-72 w-full">
+          <div className="h-44 w-full">
             {!mounted || monthlySeries.length === 0 ? (
-              <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                Record Receipts, Payments, and Vouchers to inspect Cash Flow.
+              <div className="flex h-full items-center justify-center text-[11px] text-muted-foreground">
+                No Receipts or Payments yet.
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={monthlySeries}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                  <XAxis dataKey="period" tick={{ fontSize: 12 }} />
-                  <YAxis tick={{ fontSize: 12 }} />
+                  <XAxis dataKey="period" tick={{ fontSize: 10 }} />
+                  <YAxis tick={{ fontSize: 10 }} width={48} />
                   <Tooltip />
-                  <Legend />
+                  <Legend wrapperStyle={{ fontSize: 10 }} />
                   <Line
                     type="monotone"
                     dataKey="cashIn"
-                    name="Receipts (In)"
+                    name="In"
                     stroke="#16A34A"
                     strokeWidth={2}
                   />
                   <Line
                     type="monotone"
                     dataKey="cashOut"
-                    name="Payments (Out)"
+                    name="Out"
                     stroke="#DC2626"
                     strokeWidth={2}
                   />
                   <Line
                     type="monotone"
                     dataKey="sales"
-                    name="Revenue"
+                    name="Sale"
                     stroke="#2563EB"
                     strokeWidth={2}
                   />
@@ -875,22 +862,22 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         )}
 
         {chartTab === "prod_stock" && (
-          <div className="h-72 w-full">
+          <div className="h-44 w-full">
             {!mounted || prodTrendSeries.length === 0 ? (
-              <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                Log Production runs or Stock movements to visualize output & inventory flow.
+              <div className="flex h-full items-center justify-center text-[11px] text-muted-foreground">
+                No Production or Stock data yet.
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={prodTrendSeries}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                  <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                  <YAxis tick={{ fontSize: 12 }} />
+                  <XAxis dataKey="date" tick={{ fontSize: 9 }} />
+                  <YAxis tick={{ fontSize: 10 }} width={42} />
                   <Tooltip />
-                  <Legend />
-                  <Bar dataKey="meters" name="Produced (m)" fill="#2563EB" />
-                  <Bar dataKey="stockIn" name="Stock In" fill="#16A34A" />
-                  <Bar dataKey="stockOut" name="Stock Out" fill="#D97706" />
+                  <Legend wrapperStyle={{ fontSize: 10 }} />
+                  <Bar dataKey="meters" name="Prod (m)" fill="#2563EB" />
+                  <Bar dataKey="stockIn" name="In" fill="#16A34A" />
+                  <Bar dataKey="stockOut" name="Out" fill="#D97706" />
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -898,17 +885,19 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         )}
 
         {chartTab === "top_parties" && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div>
-              <h3 className="text-xs font-semibold text-muted-foreground mb-2">Top Customers</h3>
-              <div className="space-y-1.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-[8px]">
+            <div className="border border-blue-200 dark:border-blue-800/60 bg-blue-50/80 dark:bg-blue-950/30 rounded-lg p-[8px]">
+              <h3 className="text-[11px] font-bold text-blue-800 dark:text-blue-200 border-b border-blue-200/70 pb-[4px]">
+                Customers
+              </h3>
+              <div className="divide-y max-h-40 overflow-y-auto">
                 {topCustomers.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">No sales recorded yet.</p>
+                  <p className="text-[10px] text-muted-foreground py-1">No sales yet.</p>
                 ) : (
                   topCustomers.map((c) => (
-                    <div key={c.name} className="flex justify-between text-xs border-b py-1">
-                      <span className="truncate pr-2">{c.name}</span>
-                      <span className="font-mono tabular-nums font-medium">
+                    <div key={c.name} className="flex justify-between text-[10px] py-0.5 gap-1">
+                      <span className="truncate">{c.name}</span>
+                      <span className="font-mono tabular-nums font-medium shrink-0">
                         {formatINR(c.value)}
                       </span>
                     </div>
@@ -916,16 +905,18 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
                 )}
               </div>
             </div>
-            <div>
-              <h3 className="text-xs font-semibold text-muted-foreground mb-2">Top Suppliers</h3>
-              <div className="space-y-1.5">
+            <div className="border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/80 dark:bg-emerald-950/30 rounded-lg p-[8px]">
+              <h3 className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200 border-b border-emerald-200/70 pb-[4px]">
+                Suppliers
+              </h3>
+              <div className="divide-y max-h-40 overflow-y-auto">
                 {topSuppliers.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">No purchases recorded yet.</p>
+                  <p className="text-[10px] text-muted-foreground py-1">No purchases yet.</p>
                 ) : (
                   topSuppliers.map((s) => (
-                    <div key={s.name} className="flex justify-between text-xs border-b py-1">
-                      <span className="truncate pr-2">{s.name}</span>
-                      <span className="font-mono tabular-nums font-medium">
+                    <div key={s.name} className="flex justify-between text-[10px] py-0.5 gap-1">
+                      <span className="truncate">{s.name}</span>
+                      <span className="font-mono tabular-nums font-medium shrink-0">
                         {formatINR(s.value)}
                       </span>
                     </div>
@@ -933,16 +924,14 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
                 )}
               </div>
             </div>
-            <div className="h-56">
-              <h3 className="text-xs font-semibold text-muted-foreground mb-2">
-                Item-wise Sales Mix
-              </h3>
+            <div className="border border-pink-200 dark:border-pink-800/60 bg-pink-50/80 dark:bg-pink-950/30 rounded-lg p-[8px] h-44">
+              <h3 className="text-[11px] font-bold text-pink-800 dark:text-pink-200">Sales Mix</h3>
               {!mounted || itemSalesPie.length === 0 ? (
-                <p className="text-xs text-muted-foreground">No item sales data yet.</p>
+                <p className="text-[10px] text-muted-foreground py-1">No item sales yet.</p>
               ) : (
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="90%">
                   <PieChart>
-                    <Pie data={itemSalesPie} dataKey="value" nameKey="name" outerRadius={72} label>
+                    <Pie data={itemSalesPie} dataKey="value" nameKey="name" outerRadius={50} label>
                       {itemSalesPie.map((_, i) => (
                         <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
                       ))}
@@ -957,29 +946,29 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
       </section>
 
       {/* Section E: Recent Activity */}
-      <section className="rounded-lg border bg-card p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
-          <h2 className="text-sm font-semibold text-foreground">Recent Activity</h2>
-          <div className="flex flex-wrap gap-1">
+      <section className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-gradient-to-br from-amber-50/80 to-orange-50/50 dark:from-amber-950/30 dark:to-orange-950/20 p-[10px] flex flex-col gap-[6px] shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-[6px] border-b border-amber-200/80 dark:border-amber-800/50 pb-[6px]">
+          <h2 className="text-xs font-bold text-amber-900 dark:text-amber-200">Activity</h2>
+          <div className="grid grid-cols-4 sm:flex gap-1 w-full sm:w-auto">
             {(
               [
-                ["sales", "Latest Sales"],
-                ["purchases", "Latest Purchases"],
-                ["challans", "Latest Challans"],
-                ["receipts", "Latest Receipts"],
-                ["payments", "Latest Payments"],
-                ["production", "Latest Production"],
-                ["stock", "Stock Adjustments"],
+                ["sales", "Sales"],
+                ["purchases", "Pur"],
+                ["challans", "Chln"],
+                ["receipts", "Rcpt"],
+                ["payments", "Pay"],
+                ["production", "Prod"],
+                ["stock", "Stock"],
               ] as const
             ).map(([k, lbl]) => (
               <button
                 key={k}
                 type="button"
                 onClick={() => setActivityTab(k)}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`rounded px-1 h-6 text-[10px] font-medium transition-colors whitespace-nowrap truncate ${
                   activityTab === k
                     ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-accent"
+                    : "bg-muted/60 text-muted-foreground hover:bg-accent"
                 }`}
               >
                 {lbl}
@@ -988,32 +977,38 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
           </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
+        <div className="overflow-x-auto max-h-56 overflow-y-auto">
+          <table className="w-full text-[10px]">
             <thead>
               <tr className="border-b text-left text-muted-foreground">
-                <th className="py-2 pr-3 font-medium">Date</th>
-                <th className="py-2 pr-3 font-medium">Voucher / Ref</th>
-                <th className="py-2 pr-3 font-medium">Party / Item / Machine</th>
-                <th className="py-2 pr-3 text-right font-medium">Amount / Qty</th>
-                <th className="py-2 text-right font-medium">Status</th>
+                <th className="py-0.5 pr-1 font-medium">Date</th>
+                <th className="py-0.5 pr-1 font-medium">Ref</th>
+                <th className="py-0.5 pr-1 font-medium">Party / Item</th>
+                <th className="py-0.5 pr-1 text-right font-medium">Amt / Qty</th>
+                <th className="py-0.5 text-right font-medium">Status</th>
               </tr>
             </thead>
             <tbody>
               {recentRows.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-6 text-center text-muted-foreground">
-                    No activity recorded yet in this category.
+                  <td colSpan={5} className="py-2 text-center text-muted-foreground">
+                    No activity yet.
                   </td>
                 </tr>
               ) : (
                 recentRows.map((row, idx) => (
                   <tr key={idx} className="border-b last:border-0 hover:bg-muted/40">
-                    <td className="py-2 pr-3 font-mono tabular-nums">{row.date}</td>
-                    <td className="py-2 pr-3 font-mono font-medium">{row.ref}</td>
-                    <td className="py-2 pr-3">{row.party}</td>
-                    <td className="py-2 pr-3 text-right font-mono tabular-nums">{row.amount}</td>
-                    <td className="py-2 text-right capitalize">{row.status}</td>
+                    <td className="py-0.5 pr-1 font-mono tabular-nums whitespace-nowrap">
+                      {row.date}
+                    </td>
+                    <td className="py-0.5 pr-1 font-mono font-medium whitespace-nowrap">
+                      {row.ref}
+                    </td>
+                    <td className="py-0.5 pr-1 truncate max-w-[140px]">{row.party}</td>
+                    <td className="py-0.5 pr-1 text-right font-mono tabular-nums whitespace-nowrap">
+                      {row.amount}
+                    </td>
+                    <td className="py-0.5 text-right capitalize whitespace-nowrap">{row.status}</td>
                   </tr>
                 ))
               )}

@@ -93,6 +93,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
   const [scanTakaModal, setScanTakaModal] = useState(false);
   const [scanningTaka, setScanningTaka] = useState(false);
   const [scanDefaultBeam, setScanDefaultBeam] = useState("");
+  const [scanSelectedItemId, setScanSelectedItemId] = useState("");
   const [scanDefaultQuality, setScanDefaultQuality] = useState("");
   const [scanRows, setScanRows] = useState<
     Array<{
@@ -900,11 +901,13 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
               className="h-8 text-xs gap-1"
               onClick={() => {
                 const defaultBm = beams.find((b) => b.currentMeter > 0)?.beamNumber || "";
+                const firstMDigits = (looms[0]?.code || "").replace(/\D+/g, "").replace(/^0+/, "");
                 setScanDefaultBeam(defaultBm);
+                setScanSelectedItemId("");
                 setScanDefaultQuality("");
                 setScanRows([]);
                 setQuickScanSerial(`TK-${String(takas.length + 1).padStart(4, "0")}`);
-                setQuickScanMachine(looms[0]?.code || "LM-01");
+                setQuickScanMachine(firstMDigits);
                 setQuickScanMeter("");
                 setQuickScanBeam(defaultBm);
                 setQuickBarcodeLine("");
@@ -1347,12 +1350,27 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
               </DialogTitle>
             </DialogHeader>
             {(() => {
+              const normalizeMachineDigits = (raw: string): string => {
+                const digits = raw.replace(/\D+/g, "");
+                if (!digits) return "";
+                return digits.replace(/^0+/, "") || "";
+              };
+
+              const scanItemOptions = itemsMaster.filter((m) => m.subType !== "store");
+              const selectedScanItem =
+                scanItemOptions.find((m) => m.id === scanSelectedItemId) ?? null;
+              const selectedScanItemName = selectedScanItem ? selectedScanItem.name : "";
+              const loomDigitOptions = Array.from(
+                new Set(looms.map((l) => normalizeMachineDigits(l.code)).filter(Boolean)),
+              );
+
               const findBestBeamForMachine = (machineNo: string) => {
-                const mKey = machineNo.trim().toLowerCase();
-                if (mKey) {
+                const mDigits = normalizeMachineDigits(machineNo);
+                if (mDigits) {
                   const matched = beams.find(
                     (b) =>
-                      (b.machineNumber || "").trim().toLowerCase() === mKey && b.currentMeter > 0,
+                      normalizeMachineDigits(b.machineNumber || "") === mDigits &&
+                      b.currentMeter > 0,
                   );
                   if (matched) return matched.beamNumber;
                 }
@@ -1374,14 +1392,17 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     toast.error("No Taka rows detected in the document. Try a clearer image.");
                     return;
                   }
-                  const mapped = result.rows.map((r) => ({
-                    serialNo: r.serialNo,
-                    machineNo: r.machineNo || quickScanMachine || looms[0]?.code || "",
-                    meter: r.meter,
-                    netWeight: r.netWeight,
-                    beamNo: r.beamNo || findBestBeamForMachine(r.machineNo),
-                    quality: r.quality || scanDefaultQuality,
-                  }));
+                  const mapped = result.rows.map((r) => {
+                    const cleanM = normalizeMachineDigits(r.machineNo || quickScanMachine);
+                    return {
+                      serialNo: r.serialNo,
+                      machineNo: cleanM,
+                      meter: r.meter,
+                      netWeight: r.netWeight,
+                      beamNo: r.beamNo || findBestBeamForMachine(cleanM),
+                      quality: selectedScanItemName || scanDefaultQuality,
+                    };
+                  });
                   setScanRows((prev) => [...prev, ...mapped]);
                   toast.success(`Scanned ${mapped.length} Taka entries`);
                 } catch (err) {
@@ -1398,7 +1419,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   const parts = rawBarcode.split(/[\s,|;]+/).filter(Boolean);
                   if (parts.length >= 3) {
                     const sNo = parts[0]!;
-                    const mNo = parts[1]!;
+                    const mNo = normalizeMachineDigits(parts[1]!);
                     const mtr = round2(Number(parts[2]));
                     const bNo = parts[3] || findBestBeamForMachine(mNo);
                     if (Number.isFinite(mtr) && mtr > 0) {
@@ -1410,7 +1431,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                           meter: mtr,
                           netWeight: 0,
                           beamNo: bNo,
-                          quality: scanDefaultQuality,
+                          quality: selectedScanItemName || scanDefaultQuality,
                         },
                       ]);
                       setQuickBarcodeLine("");
@@ -1419,7 +1440,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   }
                 }
                 const sNo = quickScanSerial.trim();
-                const mNo = quickScanMachine.trim();
+                const mNo = normalizeMachineDigits(quickScanMachine);
                 const mtr = round2(Number(quickScanMeter));
                 if (!sNo || !Number.isFinite(mtr) || mtr <= 0) {
                   toast.error("Enter valid Serial No and Meter");
@@ -1433,7 +1454,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     meter: mtr,
                     netWeight: 0,
                     beamNo: quickScanBeam || findBestBeamForMachine(mNo),
-                    quality: scanDefaultQuality,
+                    quality: selectedScanItemName || scanDefaultQuality,
                   },
                 ]);
                 const numMatch = sNo.match(/^(.*?)(\d+)$/);
@@ -1473,28 +1494,43 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
               })();
 
               const handleConfirmScannedTakas = async () => {
+                if (!selectedScanItem) {
+                  toast.error("Select an Item first before saving Takas");
+                  return;
+                }
                 const valid = scanRows.filter((r) => r.serialNo.trim() && r.meter > 0);
                 if (valid.length === 0) {
                   toast.error("Add or scan at least one valid Taka row");
                   return;
                 }
+                const commonQuality = selectedScanItem.name;
                 try {
                   const saved = await bulkSaveTakas(
-                    valid.map((r) => ({
-                      takaNumber: r.serialNo.trim(),
-                      takaDate: todayISO(),
-                      status: "In Stock" as TakaStatus,
-                      meter: round2(r.meter),
-                      netWeight: round2(r.netWeight),
-                      averageWet: calculateTakaAverageWet(r.netWeight, r.meter),
-                      ...(r.machineNo.trim() ? { machineNumber: r.machineNo.trim() } : {}),
-                      ...(r.beamNo.trim() ? { beamNumber: r.beamNo.trim() } : {}),
-                      ...(r.quality.trim() ? { quality: r.quality.trim() } : {}),
-                      godown: godowns[0]?.name || "Main Godown",
-                      details: { source: "scan", grossWeight: round2(r.netWeight) },
-                    })),
+                    valid.map((r) => {
+                      const cleanMachine = normalizeMachineDigits(r.machineNo);
+                      return {
+                        takaNumber: r.serialNo.trim(),
+                        takaDate: todayISO(),
+                        status: "In Stock" as TakaStatus,
+                        meter: round2(r.meter),
+                        netWeight: round2(r.netWeight),
+                        averageWet: calculateTakaAverageWet(r.netWeight, r.meter),
+                        ...(cleanMachine ? { machineNumber: cleanMachine } : {}),
+                        ...(r.beamNo.trim() ? { beamNumber: r.beamNo.trim() } : {}),
+                        quality: commonQuality,
+                        godown: godowns[0]?.name || "Main Godown",
+                        details: {
+                          source: "scan",
+                          itemId: selectedScanItem.id,
+                          itemName: selectedScanItem.name,
+                          grossWeight: round2(r.netWeight),
+                        },
+                      };
+                    }),
                   );
-                  toast.success(`Saved ${saved} Taka(s) and deducted meters from linked Beam(s)`);
+                  toast.success(
+                    `Saved ${saved} Taka(s) as "${commonQuality}" and deducted meters from linked Beam(s)`,
+                  );
                   setScanTakaModal(false);
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : "Failed to save scanned Takas");
@@ -1559,13 +1595,35 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                       </select>
                     </div>
                     <div>
-                      <Label className="text-[11px]">Default Quality (Optional)</Label>
-                      <Input
-                        value={scanDefaultQuality}
-                        onChange={(e) => setScanDefaultQuality(e.target.value)}
-                        placeholder="e.g. 60x60 Cambric"
-                        className="mt-1 h-9 text-xs"
-                      />
+                      <Label className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                        Select Item * (All Takas same)
+                      </Label>
+                      <select
+                        value={scanSelectedItemId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setScanSelectedItemId(nextId);
+                          const found = scanItemOptions.find((m) => m.id === nextId);
+                          const nextName = found ? found.name : "";
+                          setScanDefaultQuality(nextName);
+                          setScanRows((prev) => prev.map((row) => ({ ...row, quality: nextName })));
+                        }}
+                        className={`mt-1 h-9 w-full rounded border bg-background px-2 text-xs font-medium ${
+                          !scanSelectedItemId ? "border-rose-500 ring-1 ring-rose-300" : ""
+                        }`}
+                      >
+                        <option value="">-- Select Item (Required) --</option>
+                        {scanItemOptions.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.name} ({item.code})
+                          </option>
+                        ))}
+                      </select>
+                      {!scanSelectedItemId && (
+                        <div className="mt-0.5 text-[10px] text-rose-600 font-medium">
+                          Item select karne ke baad hi Taka save honge.
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1586,7 +1644,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                               handleQuickScanAdd();
                             }
                           }}
-                          placeholder="e.g. TK-0101 LM-01 118.50"
+                          placeholder="e.g. TK-0101 1 118.50"
                           className="h-8 text-xs font-mono"
                         />
                       </div>
@@ -1599,16 +1657,20 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         />
                       </div>
                       <div>
-                        <Label className="text-[11px]">Machine No</Label>
+                        <Label className="text-[11px]">Machine No (Only #)</Label>
                         <Input
                           value={quickScanMachine}
-                          onChange={(e) => setQuickScanMachine(e.target.value)}
+                          onChange={(e) =>
+                            setQuickScanMachine(normalizeMachineDigits(e.target.value))
+                          }
+                          inputMode="numeric"
+                          placeholder="1, 3, 21..."
                           list="ll_scan_looms"
                           className="h-8 text-xs font-mono"
                         />
                         <datalist id="ll_scan_looms">
-                          {looms.map((l) => (
-                            <option key={l.id} value={l.code} />
+                          {loomDigitOptions.map((num) => (
+                            <option key={num} value={num} />
                           ))}
                         </datalist>
                       </div>
@@ -1645,12 +1707,12 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     <table className="w-full text-xs">
                       <thead className="bg-muted/40 border-b text-muted-foreground">
                         <tr>
-                          <th className="p-2 text-left">Serial / Taka No *</th>
-                          <th className="p-2 text-left">Machine No</th>
-                          <th className="p-2 text-right">Meter *</th>
-                          <th className="p-2 text-right">Net Wt (Kg)</th>
-                          <th className="p-2 text-left">Beam No (Meter Less)</th>
-                          <th className="p-2 text-left">Quality</th>
+                          <th className="p-2 text-left min-w-[165px] w-[180px]">Taka No *</th>
+                          <th className="p-2 text-left w-[72px]">Mach #</th>
+                          <th className="p-2 text-right w-[88px]">Meter *</th>
+                          <th className="p-2 text-right w-[80px]">Wt (Kg)</th>
+                          <th className="p-2 text-left min-w-[130px]">Beam No</th>
+                          <th className="p-2 text-left min-w-[120px]">Item (Same)</th>
                           <th className="p-2 w-8"></th>
                         </tr>
                       </thead>
@@ -1664,7 +1726,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         ) : (
                           scanRows.map((row, idx) => (
                             <tr key={idx}>
-                              <td className="p-1.5">
+                              <td className="p-1.5 min-w-[165px]">
                                 <Input
                                   value={row.serialNo}
                                   onChange={(e) =>
@@ -1674,27 +1736,29 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                                       ),
                                     )
                                   }
-                                  className="h-7 text-xs font-mono"
+                                  className="h-8 min-w-[155px] w-full text-xs font-mono font-semibold"
                                 />
                               </td>
-                              <td className="p-1.5">
+                              <td className="p-1.5 w-[72px]">
                                 <Input
                                   value={row.machineNo}
-                                  onChange={(e) =>
+                                  inputMode="numeric"
+                                  placeholder="1"
+                                  onChange={(e) => {
+                                    const cleanM = normalizeMachineDigits(e.target.value);
                                     setScanRows((p) =>
                                       p.map((x, i) =>
                                         i === idx
                                           ? {
                                               ...x,
-                                              machineNo: e.target.value,
-                                              beamNo:
-                                                x.beamNo || findBestBeamForMachine(e.target.value),
+                                              machineNo: cleanM,
+                                              beamNo: x.beamNo || findBestBeamForMachine(cleanM),
                                             }
                                           : x,
                                       ),
-                                    )
-                                  }
-                                  className="h-7 text-xs font-mono"
+                                    );
+                                  }}
+                                  className="h-8 w-full text-xs font-mono text-center"
                                 />
                               </td>
                               <td className="p-1.5">
@@ -1748,17 +1812,11 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                                 </select>
                               </td>
                               <td className="p-1.5">
-                                <Input
-                                  value={row.quality}
-                                  onChange={(e) =>
-                                    setScanRows((p) =>
-                                      p.map((x, i) =>
-                                        i === idx ? { ...x, quality: e.target.value } : x,
-                                      ),
-                                    )
-                                  }
-                                  className="h-7 text-xs"
-                                />
+                                <div className="h-8 flex items-center rounded border bg-muted/40 px-2 text-[11px] font-medium truncate">
+                                  {selectedScanItemName || (
+                                    <span className="text-rose-600">Select Item *</span>
+                                  )}
+                                </div>
                               </td>
                               <td className="p-1.5 text-center">
                                 <button
@@ -1811,7 +1869,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     <Button
                       type="button"
                       size="sm"
-                      disabled={scanRows.length === 0}
+                      disabled={scanRows.length === 0 || !selectedScanItem}
                       onClick={() => void handleConfirmScannedTakas()}
                     >
                       Save {scanRows.length} Takas &amp; Less Beam Meter

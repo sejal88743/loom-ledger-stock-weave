@@ -9,6 +9,7 @@ import { MastersModule } from "@/components/erp/MastersModule";
 import { TradeModule } from "@/components/erp/TradeModule";
 import { FinanceGSTModule } from "@/components/erp/FinanceGSTModule";
 import { TextileOpsModule } from "@/components/erp/TextileOpsModule";
+import { StoreModule } from "@/components/erp/StoreModule";
 import { ToolsAdminModule } from "@/components/erp/ToolsAdminModule";
 import type { MenuModuleId } from "@/types/erp";
 
@@ -52,6 +53,7 @@ function LoomLedgerApp() {
         activeModule === "production" ||
         activeModule === "quality_control" ||
         activeModule === "dispatch") && <TextileOpsModule mode={activeModule} />}
+      {activeModule === "store" && <StoreModule />}
       {(activeModule === "reports" ||
         activeModule === "barcode" ||
         activeModule === "notifications" ||

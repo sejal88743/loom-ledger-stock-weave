@@ -299,6 +299,10 @@ export const MastersModule: React.FC = () => {
   }, [masters, search, selectedType, statusFilter]);
 
   const currentDef = OTHER_MASTERS.find((o) => o.type === selectedType);
+  const activeBrokers = useMemo(
+    () => masters.filter((m) => m.masterType === "broker" && m.active),
+    [masters],
+  );
 
   const openNew = () => {
     const count = masters.filter((m) => m.masterType === selectedType).length + 1;
@@ -617,91 +621,72 @@ export const MastersModule: React.FC = () => {
   return (
     <div className="space-y-5">
       {/* Category Selector */}
-      <div className="rounded-lg border bg-card p-3 space-y-3 no-print">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="rounded-lg border bg-card p-1 space-y-1 no-print">
+        <div className="grid grid-cols-4 sm:flex sm:flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => setSelectedType("party")}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap ${
+            className={`px-1 py-1 rounded-md text-[11px] font-medium whitespace-nowrap truncate ${
               selectedType === "party"
                 ? "bg-primary text-primary-foreground"
                 : "bg-muted text-muted-foreground hover:text-foreground"
             }`}
           >
-            Party Master ({masters.filter((m) => m.masterType === "party").length})
+            Party ({masters.filter((m) => m.masterType === "party").length})
           </button>
           <button
             type="button"
             onClick={() => setSelectedType("item")}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap ${
+            className={`px-1 py-1 rounded-md text-[11px] font-medium whitespace-nowrap truncate ${
               selectedType === "item"
                 ? "bg-primary text-primary-foreground"
                 : "bg-muted text-muted-foreground hover:text-foreground"
             }`}
           >
-            Item / Fabric Master ({masters.filter((m) => m.masterType === "item").length})
+            Item ({masters.filter((m) => m.masterType === "item").length})
           </button>
-          <select
-            value={selectedType !== "party" && selectedType !== "item" ? selectedType : ""}
-            onChange={(e) => {
-              if (e.target.value) setSelectedType(e.target.value as MasterType);
-            }}
-            className="h-8 rounded-md border bg-background px-2.5 text-xs font-medium"
-          >
-            <option value="">Other 22 Textile & Account Masters...</option>
-            {OTHER_MASTERS.map((o) => (
-              <option key={o.type} value={o.type}>
-                {o.label} (
-                {
-                  masters.filter((m) => m.id !== "app_config_master" && m.masterType === o.type)
-                    .length
-                }
-                )
-              </option>
-            ))}
-          </select>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <div className="relative">
-              <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+              <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search code, name, GSTIN, quality..."
-                className="h-8 w-64 pl-8 text-xs"
+                placeholder="Search..."
+                className="h-7 w-44 sm:w-64 pl-8 text-xs"
               />
             </div>
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
-              className="h-8 rounded-md border bg-background px-2.5 text-xs"
+              className="h-7 rounded-md border bg-background px-1 text-[11px]"
             >
-              <option value="all">All Status</option>
-              <option value="active">Active Only</option>
-              <option value="inactive">Inactive Only</option>
+              <option value="all">All</option>
+              <option value="active">Active</option>
+              <option value="inactive">Off</option>
             </select>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <label className="inline-flex items-center gap-1.5 rounded-md border px-2.5 h-8 text-xs font-medium cursor-pointer hover:bg-muted">
-              <FileUp className="h-3.5 w-3.5" />
-              CSV Import
+          <div className="grid grid-cols-4 sm:flex sm:flex-wrap items-center gap-1 w-full sm:w-auto">
+            <label className="inline-flex items-center justify-center gap-0.5 rounded-md border px-1 h-7 text-[11px] font-medium cursor-pointer hover:bg-muted">
+              <FileUp className="h-3 w-3 shrink-0" />
+              Imp
               <input type="file" accept=".csv" className="hidden" onChange={handleCSVImport} />
             </label>
             <Button
               variant="outline"
               size="sm"
-              className="h-8 text-xs gap-1"
+              className="h-7 text-[11px] gap-0.5 px-1"
               onClick={() => exportMasterData("excel")}
             >
-              <Download className="h-3.5 w-3.5" /> Excel
+              <Download className="h-3 w-3 shrink-0" /> XLS
             </Button>
             <Button
               variant="outline"
               size="sm"
-              className="h-8 text-xs gap-1"
+              className="h-7 text-[11px] gap-0.5 px-1"
               onClick={() => exportMasterData("csv")}
             >
               CSV
@@ -860,7 +845,12 @@ export const MastersModule: React.FC = () => {
                       <td className="p-2.5">
                         <div>{String(m.details["mobile"] || "—")}</div>
                         <div className="text-[11px] text-muted-foreground">
-                          {String(m.details["contactPerson"] || "")}
+                          {[
+                            String(m.details["contactPerson"] || ""),
+                            m.details["broker"] ? `Agent: ${String(m.details["broker"])}` : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
                         </div>
                       </td>
                       <td className="p-2.5 text-right font-mono tabular-nums whitespace-nowrap">
@@ -1089,6 +1079,21 @@ export const MastersModule: React.FC = () => {
                       onChange={(e) => setDet("stateCode", e.target.value)}
                       className="h-8 text-xs font-mono"
                     />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <Label className="text-xs">Agent / Broker (Auto-selects in Bills)</Label>
+                    <Input
+                      value={String(details["broker"] ?? "")}
+                      onChange={(e) => setDet("broker", e.target.value)}
+                      list="ll_party_brokers"
+                      placeholder="Select from Agent Master or type manually..."
+                      className="h-8 text-xs"
+                    />
+                    <datalist id="ll_party_brokers">
+                      {activeBrokers.map((b) => (
+                        <option key={b.id} value={b.name} />
+                      ))}
+                    </datalist>
                   </div>
                 </div>
 

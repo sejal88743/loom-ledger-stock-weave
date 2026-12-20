@@ -687,7 +687,50 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ) {
           const seenBeamNos = new Set<string>();
           const voucherGodown = String(cleanDetails["godown"] || "Main Godown").slice(0, 120);
-          for (const it of items) {
+          const scannedChallan = cleanDetails["scannedChallan"] as
+            | {
+                docCategory?: string;
+                items?: Array<{
+                  beamNo?: string;
+                  beamMeter?: number;
+                  netWeight?: number;
+                  quality?: string;
+                  itemName?: string;
+                  yarnCount?: string;
+                }>;
+              }
+            | undefined;
+          const beamSources: Array<{
+            beamId?: string;
+            beamNumber: string;
+            meter: number;
+            weight: number;
+            quality: string;
+            category: string;
+            design: string;
+          }> =
+            scannedChallan?.docCategory === "beam" && Array.isArray(scannedChallan.items)
+              ? scannedChallan.items
+                  .filter((sc) => (sc.beamNo || "").trim() !== "")
+                  .map((sc) => ({
+                    beamNumber: (sc.beamNo || "").trim(),
+                    meter: round2(Number(sc.beamMeter || 0)),
+                    weight: round2(Number(sc.netWeight || 0)),
+                    quality: sc.quality || sc.itemName || "",
+                    category: "Beam Stock",
+                    design: sc.yarnCount || "",
+                  }))
+              : items.map((it) => ({
+                  ...(it.beamId ? { beamId: it.beamId } : {}),
+                  beamNumber: (it.beamNumber || "").trim(),
+                  meter: round2(Number(it.meter || 0)),
+                  weight: round2(Number(it.weight || 0)),
+                  quality: it.quality || it.itemName || "",
+                  category: it.category || "Beam Stock",
+                  design: it.design || "",
+                }));
+
+          for (const it of beamSources) {
             const rawBeamNo = (it.beamNumber || "").trim();
             if (!rawBeamNo) continue;
             const beamKey = rawBeamNo.toLowerCase();

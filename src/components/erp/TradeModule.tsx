@@ -177,6 +177,7 @@ export const TradeModule: React.FC<{
   const [fromPoId, setFromPoId] = useState<string | undefined>(undefined);
   const [refBillId, setRefBillId] = useState("");
   const [refBillNo, setRefBillNo] = useState("");
+  const [refBillIds, setRefBillIds] = useState<string[]>([]);
   const [noteReason, setNoteReason] = useState("Rate Difference");
   const [lines, setLines] = useState<VoucherLineItem[]>([blankLine(1)]);
 
@@ -200,6 +201,11 @@ export const TradeModule: React.FC<{
   const [scanPurchaseModal, setScanPurchaseModal] = useState(false);
   const [scanningPurchase, setScanningPurchase] = useState(false);
   const [purchaseScanDraft, setPurchaseScanDraft] = useState<ScannedPurchaseChallanResult | null>(
+    null,
+  );
+  const [attachedChallan, setAttachedChallan] = useState<ScannedPurchaseChallanResult | null>(null);
+  const [viewChallanModal, setViewChallanModal] = useState(false);
+  const [previewChallanData, setPreviewChallanData] = useState<ScannedPurchaseChallanResult | null>(
     null,
   );
 
@@ -378,6 +384,7 @@ export const TradeModule: React.FC<{
     setFromPoId(undefined);
     setRefBillId("");
     setRefBillNo("");
+    setRefBillIds([]);
     setNoteReason("Rate Difference");
     setLines([blankLine(1)]);
 
@@ -391,6 +398,8 @@ export const TradeModule: React.FC<{
     setQuickTakaNo("");
     setQuickSrl("1");
     setQuickMeter("");
+    setAttachedChallan(null);
+    setViewChallanModal(false);
   };
 
   const handleSelectParty = (id: string) => {
@@ -405,8 +414,29 @@ export const TradeModule: React.FC<{
       setPartyAddress(addrParts.join(", "));
       setPartyGstin(String(p.details["gstin"] || ""));
       setPartyStateCode(String(p.details["stateCode"] || workspace?.stateCode || "24"));
-      if (p.details["broker"] && !challanAgent) {
-        setChallanAgent(String(p.details["broker"]));
+      const partyBroker = String(p.details["broker"] || "").trim();
+      if (partyBroker) {
+        setChallanAgent(partyBroker);
+        if (!isChallanLockedSales) setSalesperson(partyBroker);
+      }
+      // If switching to a different party while creating a Credit/Debit Note, clear mismatched invoice refs
+      if (
+        (activeVType === "credit_note" || activeVType === "debit_note") &&
+        refBillIds.length > 0
+      ) {
+        const matchingIds = refBillIds.filter((bid) => {
+          const bv = vouchers.find((v) => v.id === bid);
+          return bv && (bv.partyId ? bv.partyId === id : bv.partyName === p.name);
+        });
+        if (matchingIds.length !== refBillIds.length) {
+          setRefBillIds(matchingIds);
+          const matchingNos = matchingIds
+            .map((bid) => vouchers.find((v) => v.id === bid)?.voucherNumber || "")
+            .filter(Boolean);
+          setRefBillId(matchingIds[0] || "");
+          setRefBillNo(matchingNos.join(", "));
+          toast.info("Cleared invoice references from a different party.");
+        }
       }
       const days = Number(p.details["creditDays"] ?? 30);
       const due = new Date(voucherDate);
@@ -648,11 +678,32 @@ export const TradeModule: React.FC<{
       setPartyAddress(targetPartyAddr);
       setPartyGstin(normGstin || String(resolvedParty?.details["gstin"] || ""));
       setPartyStateCode(targetStateCode);
-      if (purchaseScanDraft.challanNo) setSupplierInvNo(purchaseScanDraft.challanNo);
+      if (purchaseScanDraft.challanNo) {
+        setSupplierInvNo(purchaseScanDraft.challanNo);
+        setSupplierChallanNo(purchaseScanDraft.challanNo);
+      }
       if (purchaseScanDraft.challanDate) setSupplierInvDate(purchaseScanDraft.challanDate);
 
-      const mappedLines: VoucherLineItem[] = purchaseScanDraft.items.map((it, idx) => {
-        const qLower = (it.quality || it.itemName).trim().toLowerCase();
+      setAttachedChallan(purchaseScanDraft);
+
+      // Consolidate all scanned rows into ONE summary row on the Purchase invoice;
+      // full individual row details are viewed via the Challan button next to Agent.
+      const scannedItems = purchaseScanDraft.items;
+      if (scannedItems.length > 0) {
+        const isBeamChallan = purchaseScanDraft.docCategory === "beam";
+        const firstItem = scannedItems[0]!;
+        const uniqueNames = Array.from(
+          new Set(
+            scannedItems.map((it) => (it.itemName || it.quality || "").trim()).filter(Boolean),
+          ),
+        );
+        const primaryLabel =
+          uniqueNames.length > 0
+            ? uniqueNames.join(" / ")
+            : isBeamChallan
+              ? "Weaver Beam"
+              : "Yarn Carton";
+        const qLower = (firstItem.quality || firstItem.itemName).trim().toLowerCase();
         const matchedItem = itemsMaster.find(
           (m) =>
             m.name.trim().toLowerCase() === qLower ||
@@ -660,46 +711,70 @@ export const TradeModule: React.FC<{
               .trim()
               .toLowerCase() === qLower,
         );
-        const isBeam = purchaseScanDraft.docCategory === "beam" || Boolean(it.beamNo);
-        const unit = String(matchedItem?.details["unit"] || (isBeam ? "Beam" : "Kilogram"));
+
+        const beamCount = scannedItems.length;
+        const totalCartons = scannedItems.reduce(
+          (s, it) => s + (it.cartons > 0 ? it.cartons : 1),
+          0,
+        );
+        const totalPcs = round2(
+          scannedItems.reduce((s, it) => s + ((it.cheese || 0) + (it.cones || 0)), 0),
+        );
+        const totalMeter = round2(scannedItems.reduce((s, it) => s + (it.beamMeter || 0), 0));
+        const totalWeight = round2(scannedItems.reduce((s, it) => s + (it.netWeight || 0), 0));
+        const totalBaseAmount = round2(
+          scannedItems.reduce(
+            (s, it) =>
+              s +
+              (it.netWeight > 0 ? it.netWeight : it.beamMeter > 0 ? it.beamMeter : 1) *
+                (it.rate || 0),
+            0,
+          ),
+        );
+        const basisTotal = totalWeight > 0 ? totalWeight : totalMeter > 0 ? totalMeter : beamCount;
+        const avgRate =
+          totalBaseAmount > 0 && basisTotal > 0
+            ? round2(totalBaseAmount / basisTotal)
+            : round2(firstItem.rate || Number(matchedItem?.details["purchaseRate"] ?? 0));
+
+        const summaryUnit =
+          totalWeight > 0
+            ? "Kilogram"
+            : totalMeter > 0
+              ? "Meter"
+              : isBeamChallan
+                ? "Beam"
+                : "Piece";
         const category = String(
-          matchedItem?.details["category"] || (isBeam ? "Beam Stock" : "Yarn Stock"),
+          matchedItem?.details["category"] || (isBeamChallan ? "Beam Stock" : "Yarn Stock"),
         );
 
-        return computeLineItemAmounts(
+        const summaryLine = computeLineItemAmounts(
           {
-            srNo: idx + 1,
+            srNo: 1,
             itemId: matchedItem?.id || "",
             itemCode: matchedItem?.code || "",
-            itemName: matchedItem?.name || it.itemName,
+            itemName: matchedItem?.name || primaryLabel,
             category,
-            quality: it.quality || it.itemName,
-            design: it.yarnCount || String(matchedItem?.details["count"] || ""),
+            quality: firstItem.quality || primaryLabel,
+            design: firstItem.yarnCount || String(matchedItem?.details["count"] || ""),
             colour: "",
-            hsn: it.hsn || String(matchedItem?.details["hsn"] || ""),
-            beamNumber: it.beamNo,
-            unit,
-            qty: isBeam
-              ? 1
-              : it.cheese > 0
-                ? it.cheese
-                : it.cartons > 0
-                  ? it.cartons
-                  : it.netWeight > 0
-                    ? it.netWeight
-                    : 1,
-            meter: round2(it.beamMeter),
-            weight: round2(it.netWeight),
-            rate: round2(it.rate || Number(matchedItem?.details["purchaseRate"] ?? 0)),
+            hsn: firstItem.hsn || String(matchedItem?.details["hsn"] || ""),
+            beamNumber: "",
+            unit: summaryUnit,
+            qty: isBeamChallan ? beamCount : totalCartons,
+            meter: totalMeter,
+            weight: totalWeight,
+            rate: avgRate,
             discountPct: 0,
             discountAmt: 0,
-            gstRate: it.gstRate || Number(matchedItem?.details["gstRate"] ?? 5),
+            gstRate: firstItem.gstRate || Number(matchedItem?.details["gstRate"] ?? 5),
             otherCharges: 0,
             remarks: [
-              it.cartonNo ? `Crtn: ${it.cartonNo}` : "",
-              it.cheese > 0 ? `Cheese: ${it.cheese}` : "",
-              it.cartons > 0 ? `${it.cartons} Cartons` : "",
-              it.cones > 0 ? `${it.cones} Cones` : "",
+              isBeamChallan ? `${beamCount} Beams` : `${totalCartons} Cartons`,
+              totalPcs > 0 ? `${totalPcs} Pcs` : "",
+              totalMeter > 0 ? `${totalMeter} m` : "",
+              purchaseScanDraft.challanNo ? `Ch: ${purchaseScanDraft.challanNo}` : "",
             ]
               .filter(Boolean)
               .join(" · "),
@@ -707,13 +782,14 @@ export const TradeModule: React.FC<{
           scanInterstate,
           false,
         );
-      });
-
-      if (mappedLines.length > 0) {
-        setLines(mappedLines);
+        setLines([summaryLine]);
+        if (avgRate > 0) setCommonRate(avgRate);
       }
       setScanPurchaseModal(false);
       setPurchaseScanDraft(null);
+      toast.info(
+        "Challan applied as 1 summary row. Click 'Challan' next to Agent for full details.",
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to apply scanned purchase challan");
     }
@@ -788,7 +864,13 @@ export const TradeModule: React.FC<{
     setPaidAmount(v.paidAmount);
     setFromChallanId(v.details["fromChallanId"] ? String(v.details["fromChallanId"]) : undefined);
     setFromPoId(v.details["fromPoId"] ? String(v.details["fromPoId"]) : undefined);
-    setRefBillId(String(v.details["refBillId"] || ""));
+    const loadedRefIds = Array.isArray(v.details["refBillIds"])
+      ? (v.details["refBillIds"] as unknown[]).map((x) => String(x)).filter(Boolean)
+      : v.details["refBillId"]
+        ? [String(v.details["refBillId"])]
+        : [];
+    setRefBillIds(loadedRefIds);
+    setRefBillId(String(v.details["refBillId"] || loadedRefIds[0] || ""));
     setRefBillNo(String(v.details["refBillNo"] || ""));
     setNoteReason(String(v.details["noteReason"] || "Rate Difference"));
 
@@ -809,6 +891,8 @@ export const TradeModule: React.FC<{
     } else {
       const vItems = (v.details["items"] as VoucherLineItem[] | undefined) ?? [blankLine(1)];
       setLines(vItems.length > 0 ? vItems : [blankLine(1)]);
+      const savedChallan = v.details["scannedChallan"] as ScannedPurchaseChallanResult | undefined;
+      setAttachedChallan(savedChallan && Array.isArray(savedChallan.items) ? savedChallan : null);
     }
     setSubView("entry");
   };
@@ -871,29 +955,6 @@ export const TradeModule: React.FC<{
     const poItems = (po.details["items"] as VoucherLineItem[] | undefined) ?? [];
     setLines(poItems.length > 0 ? poItems : [blankLine(1)]);
     setRemarks(`Against PO ${po.voucherNumber}`);
-    setSubView("entry");
-  };
-
-  const openNoteFromVoucher = (source: VoucherRecord, noteType: "credit_note" | "debit_note") => {
-    resetForm(noteType);
-    setActiveVType(noteType);
-    setVoucherNumber(nextVoucherNumber(noteType === "credit_note" ? "CN" : "DN", noteType));
-    setPartyId(source.partyId || "");
-    setPartyName(source.partyName || "");
-    setPartyAddress(String(source.details["partyAddress"] || ""));
-    setPartyGstin(String(source.details["partyGstin"] || ""));
-    setPartyStateCode(String(source.details["partyStateCode"] || workspace?.stateCode || "24"));
-    setGodown(String(source.details["godown"] || "Main Godown"));
-    setRefBillId(source.id);
-    setRefBillNo(source.voucherNumber);
-    setNoteReason("Rate Difference");
-    const srcItems = (source.details["items"] as VoucherLineItem[] | undefined) ?? [];
-    setLines(
-      srcItems.length > 0 ? srcItems.map((it, idx) => ({ ...it, srNo: idx + 1 })) : [blankLine(1)],
-    );
-    setRemarks(
-      `${noteType === "credit_note" ? "Credit Note" : "Debit Note"} against ${source.voucherNumber}`,
-    );
     setSubView("entry");
   };
 
@@ -1145,11 +1206,22 @@ export const TradeModule: React.FC<{
           igstTotal: totals.igstTotal,
           freight: totals.freight,
           roundOff: totals.roundOff,
+          ...(attachedChallan ? { scannedChallan: attachedChallan } : {}),
           ...(activeVType === "credit_note" || activeVType === "debit_note"
             ? {
                 noteOrigin: mode,
-                refBillId,
-                refBillNo,
+                refBillId: refBillIds[0] || refBillId,
+                refBillNo:
+                  refBillIds.length > 0
+                    ? refBillIds
+                        .map((id) => vouchers.find((v) => v.id === id)?.voucherNumber || "")
+                        .filter(Boolean)
+                        .join(", ")
+                    : refBillNo,
+                refBillIds,
+                refBillNos: refBillIds
+                  .map((id) => vouchers.find((v) => v.id === id)?.voucherNumber || "")
+                  .filter(Boolean),
                 noteReason,
               }
             : {}),
@@ -1323,37 +1395,35 @@ export const TradeModule: React.FC<{
   return (
     <div className="space-y-4">
       {/* Sub-navigation bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-3 no-print">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-1 rounded-lg border bg-card p-1 no-print">
+        <div className="grid grid-cols-4 sm:flex sm:flex-wrap items-center gap-1 w-full sm:w-auto">
           <Button
             variant={subView === "register" ? "default" : "outline"}
             size="sm"
-            className="h-8 text-xs"
+            className="h-7 text-[11px] px-1 truncate"
             onClick={() => setSubView("register")}
           >
-            Register ({vouchers.filter((v) => v.voucherType === mode).length})
+            Reg ({vouchers.filter((v) => v.voucherType === mode).length})
           </Button>
           <Button
             variant={subView === "entry" ? "default" : "outline"}
             size="sm"
-            className="h-8 text-xs gap-1"
+            className="h-7 text-[11px] gap-0.5 px-1 truncate"
             onClick={() => {
               resetForm(mode);
               setSubView("entry");
             }}
           >
-            <Plus className="h-3.5 w-3.5" />{" "}
+            <Plus className="h-3 w-3 shrink-0" />{" "}
             {mode === "sales"
-              ? "Bill from Challan"
-              : `New ${
-                  mode === "purchase"
-                    ? "Purchase"
-                    : mode === "purchase_return"
-                      ? "Purchase Return"
-                      : mode === "sales_return"
-                        ? "Sales Return"
-                        : "Challan"
-                }`}
+              ? "Bill"
+              : mode === "purchase"
+                ? "New"
+                : mode === "purchase_return"
+                  ? "P-Ret"
+                  : mode === "sales_return"
+                    ? "S-Ret"
+                    : "Chln"}
           </Button>
           {mode === "purchase" && (
             <>
@@ -1361,7 +1431,7 @@ export const TradeModule: React.FC<{
                 <Button
                   variant="outline"
                   size="sm"
-                  className="h-8 text-xs gap-1 border-primary/40 text-primary"
+                  className="h-7 text-[11px] gap-0.5 px-1 border-primary/40 text-primary truncate"
                   onClick={() => {
                     resetForm("purchase");
                     setSubView("entry");
@@ -1369,112 +1439,68 @@ export const TradeModule: React.FC<{
                     setScanPurchaseModal(true);
                   }}
                 >
-                  <Camera className="h-3.5 w-3.5" /> Scan Beam / Yarn Challan
+                  <Camera className="h-3 w-3 shrink-0" /> Scan
                 </Button>
               )}
               <Button
                 variant={subView === "po" ? "default" : "outline"}
                 size="sm"
-                className="h-8 text-xs"
+                className="h-7 text-[11px] px-1 truncate"
                 onClick={() => setSubView("po")}
               >
-                Purchase Orders ({vouchers.filter((v) => v.voucherType === "purchase_order").length}
-                )
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-8 text-xs"
-                onClick={() => {
-                  resetForm("purchase_order");
-                  setSubView("entry");
-                }}
-              >
-                + New PO
+                PO ({vouchers.filter((v) => v.voucherType === "purchase_order").length})
               </Button>
             </>
           )}
           {(mode === "purchase" || mode === "sales") && (
             <>
               <Button
-                variant={subView === "credit_note" ? "default" : "outline"}
-                size="sm"
-                className="h-8 text-xs"
-                onClick={() => setSubView("credit_note")}
-              >
-                Credit Notes (
-                {
-                  vouchers.filter((v) => {
-                    if (v.voucherType !== "credit_note") return false;
-                    const origin = String(v.details["noteOrigin"] || "");
-                    return !origin || origin === mode;
-                  }).length
-                }
-                )
-              </Button>
-              <Button
                 variant="outline"
                 size="sm"
-                className="h-8 text-xs"
+                className="h-7 text-[11px] px-1 truncate"
                 onClick={() => {
                   resetForm("credit_note");
                   setSubView("entry");
                 }}
               >
-                + Credit Note
-              </Button>
-              <Button
-                variant={subView === "debit_note" ? "default" : "outline"}
-                size="sm"
-                className="h-8 text-xs"
-                onClick={() => setSubView("debit_note")}
-              >
-                Debit Notes (
-                {
-                  vouchers.filter((v) => {
-                    if (v.voucherType !== "debit_note") return false;
-                    const origin = String(v.details["noteOrigin"] || "");
-                    return !origin || origin === mode;
-                  }).length
-                }
-                )
+                + CN
               </Button>
               <Button
                 variant="outline"
                 size="sm"
-                className="h-8 text-xs"
+                className="h-7 text-[11px] px-1 truncate"
                 onClick={() => {
                   resetForm("debit_note");
                   setSubView("entry");
                 }}
               >
-                + Debit Note
+                + DN
               </Button>
             </>
           )}
           <Button
             variant={subView === "summary" ? "default" : "outline"}
             size="sm"
-            className="h-8 text-xs"
+            className="h-7 text-[11px] px-1 truncate"
             onClick={() => setSubView("summary")}
           >
-            Party-wise Summary
+            Sum
           </Button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="grid grid-cols-4 sm:flex sm:flex-wrap items-center gap-1 w-full sm:w-auto">
           <Button
             variant="outline"
             size="sm"
-            className="h-8 text-xs gap-1"
+            className="h-7 text-[11px] gap-0.5 px-1"
             onClick={() => exportRegister("excel")}
           >
-            <Download className="h-3.5 w-3.5" /> Excel
+            <Download className="h-3 w-3 shrink-0" /> XLS
           </Button>
           <Button
             variant="outline"
             size="sm"
-            className="h-8 text-xs"
+            className="h-7 text-[11px] px-1"
             onClick={() => exportRegister("csv")}
           >
             CSV
@@ -1735,7 +1761,7 @@ export const TradeModule: React.FC<{
                   className="h-8 text-xs font-mono text-center"
                 />
               </div>
-              <div className="flex-1 min-w-[200px] max-w-sm">
+              <div className="flex-1 min-w-0 max-w-sm">
                 <Label className="text-[11px]">
                   Meters * (Press Enter to add — linked Takas auto-mark Delivered in Production)
                 </Label>
@@ -1798,7 +1824,7 @@ export const TradeModule: React.FC<{
 
           {/* 6-Column Srl | Meters Grid (Exact PDF-style layout with inline edit + optional Taka tag) */}
           <div className="overflow-x-auto rounded border">
-            <table className="w-full text-[11px] min-w-[780px] border-collapse">
+            <table className="w-full text-[11px] border-collapse">
               <thead className="bg-muted/50 border-b text-muted-foreground">
                 <tr>
                   {Array.from({ length: formColumns.colCount }).map((_, cIdx) => (
@@ -2197,31 +2223,128 @@ export const TradeModule: React.FC<{
 
               {(activeVType === "credit_note" || activeVType === "debit_note") && (
                 <>
-                  <div>
-                    <Label className="text-xs">
-                      Against {mode === "purchase" ? "Purchase" : "Sales"} Bill
-                    </Label>
-                    <select
-                      value={refBillId}
-                      onChange={(e) => {
-                        const chosen = vouchers.find((v) => v.id === e.target.value);
-                        setRefBillId(e.target.value);
-                        setRefBillNo(chosen?.voucherNumber || "");
-                        if (chosen?.partyId && !partyId) handleSelectParty(chosen.partyId);
-                      }}
-                      className="h-8 w-full rounded border bg-background px-2 text-xs font-mono"
-                    >
-                      <option value="">-- Optional Bill Ref --</option>
-                      {vouchers
-                        .filter((v) => v.voucherType === mode && v.status !== "cancelled")
-                        .sort((a, b) => b.voucherDate.localeCompare(a.voucherDate))
-                        .map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.voucherNumber} · {b.partyName} ({formatINR(b.grandTotal)})
+                  {(() => {
+                    const eligibleAll = vouchers
+                      .filter((v) => v.voucherType === mode && v.status !== "cancelled")
+                      .sort((a, b) => b.voucherDate.localeCompare(a.voucherDate));
+                    const selectedBills = refBillIds
+                      .map((id) => eligibleAll.find((v) => v.id === id))
+                      .filter((v): v is VoucherRecord => Boolean(v));
+                    const lockPartyId = partyId || selectedBills[0]?.partyId || "";
+                    const lockPartyName = partyName || selectedBills[0]?.partyName || "";
+                    const hasPartyLock = Boolean(lockPartyId || lockPartyName);
+                    const matchingBills = hasPartyLock
+                      ? eligibleAll.filter((v) =>
+                          lockPartyId
+                            ? v.partyId === lockPartyId
+                            : (v.partyName || "").trim().toLowerCase() ===
+                              lockPartyName.trim().toLowerCase(),
+                        )
+                      : eligibleAll;
+                    const addBillRef = (billId: string) => {
+                      if (!billId) return;
+                      const chosen = eligibleAll.find((v) => v.id === billId);
+                      if (!chosen) return;
+                      if (
+                        selectedBills.length > 0 &&
+                        ((selectedBills[0]!.partyId &&
+                          chosen.partyId &&
+                          selectedBills[0]!.partyId !== chosen.partyId) ||
+                          (!chosen.partyId &&
+                            (selectedBills[0]!.partyName || "").toLowerCase() !==
+                              (chosen.partyName || "").toLowerCase()))
+                      ) {
+                        toast.error(
+                          `All selected invoices must belong to the same party (${selectedBills[0]!.partyName || "selected party"}).`,
+                        );
+                        return;
+                      }
+                      if (refBillIds.includes(chosen.id)) return;
+                      const nextIds = [...refBillIds, chosen.id];
+                      const nextNos = nextIds
+                        .map((id) => eligibleAll.find((v) => v.id === id)?.voucherNumber || "")
+                        .filter(Boolean);
+                      setRefBillIds(nextIds);
+                      setRefBillId(nextIds[0] || "");
+                      setRefBillNo(nextNos.join(", "));
+                      if (chosen.partyId && !partyId) handleSelectParty(chosen.partyId);
+                      else if (chosen.partyName && !partyName) setPartyName(chosen.partyName);
+                    };
+                    const removeBillRef = (billId: string) => {
+                      const nextIds = refBillIds.filter((id) => id !== billId);
+                      const nextNos = nextIds
+                        .map((id) => eligibleAll.find((v) => v.id === id)?.voucherNumber || "")
+                        .filter(Boolean);
+                      setRefBillIds(nextIds);
+                      setRefBillId(nextIds[0] || "");
+                      setRefBillNo(nextNos.join(", "));
+                    };
+                    const selectedTotal = round2(
+                      selectedBills.reduce((s, b) => s + Number(b.grandTotal || 0), 0),
+                    );
+                    return (
+                      <div className="col-span-2 sm:col-span-3 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <Label className="text-xs">
+                            Against {mode === "purchase" ? "Purchase" : "Sales"} Invoices (Multiple
+                            — Same Party)
+                          </Label>
+                          {selectedBills.length > 0 && (
+                            <span className="text-[10px] font-mono text-primary font-medium">
+                              {selectedBills.length} selected · {formatINR(selectedTotal)}
+                            </span>
+                          )}
+                        </div>
+                        <select
+                          value=""
+                          onChange={(e) => addBillRef(e.target.value)}
+                          className="h-8 w-full rounded border bg-background px-2 text-xs font-mono"
+                        >
+                          <option value="">
+                            {hasPartyLock
+                              ? `+ Select Invoice for ${lockPartyName || "selected party"}...`
+                              : "+ Select first Invoice (locks party)..."}
                           </option>
-                        ))}
-                    </select>
-                  </div>
+                          {matchingBills
+                            .filter((b) => !refBillIds.includes(b.id))
+                            .map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.voucherNumber} · {b.voucherDate} · {b.partyName} (
+                                {formatINR(b.grandTotal)})
+                              </option>
+                            ))}
+                        </select>
+                        {selectedBills.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {selectedBills.map((b) => (
+                              <span
+                                key={b.id}
+                                className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[10px] font-mono text-primary"
+                              >
+                                {b.voucherNumber} ({formatINR(b.grandTotal)})
+                                <button
+                                  type="button"
+                                  onClick={() => removeBillRef(b.id)}
+                                  className="ml-0.5 text-primary/70 hover:text-destructive font-bold"
+                                  title="Remove invoice"
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          hasPartyLock &&
+                          matchingBills.length === 0 && (
+                            <p className="text-[10px] text-muted-foreground">
+                              No {mode === "purchase" ? "purchase" : "sales"} invoices found for{" "}
+                              {lockPartyName}.
+                            </p>
+                          )
+                        )}
+                      </div>
+                    );
+                  })()}
                   <div>
                     <Label className="text-xs">Note Reason</Label>
                     <select
@@ -2250,15 +2373,32 @@ export const TradeModule: React.FC<{
                   className="h-8 text-xs font-mono"
                 />
               </div>
-              <div>
+              <div className={activeVType === "purchase" && attachedChallan ? "col-span-2" : ""}>
                 <Label className="text-xs">Agent / Broker</Label>
-                <Input
-                  value={salesperson}
-                  readOnly={isChallanLockedSales}
-                  onChange={(e) => setSalesperson(e.target.value)}
-                  list="ll_brokers_trade"
-                  className={`h-8 text-xs ${isChallanLockedSales ? "bg-muted/40" : ""}`}
-                />
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    value={salesperson}
+                    readOnly={isChallanLockedSales}
+                    onChange={(e) => setSalesperson(e.target.value)}
+                    list="ll_brokers_trade"
+                    className={`h-8 text-xs flex-1 ${isChallanLockedSales ? "bg-muted/40" : ""}`}
+                  />
+                  {activeVType === "purchase" && attachedChallan && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs gap-1 shrink-0 border-primary/50 text-primary hover:bg-primary/10 font-medium"
+                      onClick={() => {
+                        setPreviewChallanData(null);
+                        setViewChallanModal(true);
+                      }}
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      Challan ({attachedChallan.items.length})
+                    </Button>
+                  )}
+                </div>
                 <datalist id="ll_brokers_trade">
                   {brokers.map((b) => (
                     <option key={b.id} value={b.name} />
@@ -2286,6 +2426,11 @@ export const TradeModule: React.FC<{
                           computeLineItemAmounts({ ...ln, rate: val }, isInterstate, isNonGst),
                         ),
                       );
+                      setAttachedChallan((prev) =>
+                        prev
+                          ? { ...prev, items: prev.items.map((it) => ({ ...it, rate: val })) }
+                          : prev,
+                      );
                     }
                   }}
                   className="h-8 w-32 text-xs font-mono text-right border-primary/50"
@@ -2305,8 +2450,16 @@ export const TradeModule: React.FC<{
                           ),
                         ),
                       );
+                      setAttachedChallan((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              items: prev.items.map((it) => ({ ...it, rate: commonRate })),
+                            }
+                          : prev,
+                      );
                       toast.success(
-                        `Applied rate ₹${commonRate} to all ${lines.length} items in challan.`,
+                        `Applied rate ₹${commonRate} to all ${attachedChallan ? attachedChallan.items.length : lines.length} items in challan.`,
                       );
                     } else {
                       toast.error("Please enter a valid rate first.");
@@ -2321,7 +2474,7 @@ export const TradeModule: React.FC<{
             {/* Line Item Table */}
             <div className="overflow-x-auto rounded border">
               {isChallanLockedSales ? (
-                <table className="w-full text-[11px] min-w-[900px]">
+                <table className="w-full text-[11px]">
                   <thead className="bg-muted/50 border-b text-muted-foreground">
                     <tr>
                       <th className="p-2 text-center w-8">#</th>
@@ -2400,27 +2553,171 @@ export const TradeModule: React.FC<{
                     ))}
                   </tbody>
                 </table>
+              ) : activeVType === "purchase" && attachedChallan ? (
+                <table className="w-full text-[11px]">
+                  <thead className="bg-muted/50 border-b text-muted-foreground">
+                    <tr>
+                      <th className="p-2 text-center w-8">#</th>
+                      <th className="p-2 text-left">Item Name</th>
+                      <th className="p-2 text-right w-28">
+                        {attachedChallan.docCategory === "beam" ? "Beam Count" : "Carton Count"}
+                      </th>
+                      <th className="p-2 text-right w-28">Total Pcs</th>
+                      <th className="p-2 text-right w-28">Total Wet (Kg)</th>
+                      <th className="p-2 text-right w-24 text-primary">Rate</th>
+                      <th className="p-2 text-right w-16 text-primary">GST%</th>
+                      <th className="p-2 text-right w-28">Net Amt</th>
+                      <th className="p-2 text-center w-24">Challan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {computedLines.map((ln, idx) => {
+                      const totalPcsVal = round2(
+                        attachedChallan.items.reduce(
+                          (s, it) => s + ((it.cheese || 0) + (it.cones || 0)),
+                          0,
+                        ),
+                      );
+                      return (
+                        <tr key={idx} className="hover:bg-muted/20">
+                          <td className="p-2 text-center font-mono">{idx + 1}</td>
+                          <td className="p-1.5">
+                            <select
+                              value={ln.itemId}
+                              onChange={(e) => handleSelectItemInLine(idx, e.target.value)}
+                              className="h-7 w-full rounded border bg-background px-1.5 text-[11px] font-medium"
+                            >
+                              <option value="">
+                                {ln.itemName || "-- Select Yarn / Beam / Raw Item --"}
+                              </option>
+                              {tradeSelectableItems.map((it) => (
+                                <option key={it.id} value={it.id}>
+                                  {it.code} · {it.name}
+                                  {it.details["hsn"] ? ` [${String(it.details["hsn"])}]` : ""}
+                                </option>
+                              ))}
+                              {ln.itemId &&
+                                !tradeSelectableItems.some((m) => m.id === ln.itemId) && (
+                                  <option value={ln.itemId}>{ln.itemName || ln.itemCode}</option>
+                                )}
+                            </select>
+                          </td>
+                          <td className="p-1.5">
+                            <Input
+                              type="number"
+                              step="1"
+                              value={ln.qty}
+                              onChange={(e) => updateLine(idx, { qty: Number(e.target.value) })}
+                              className="h-7 text-[11px] text-right font-mono font-semibold px-1.5"
+                            />
+                          </td>
+                          <td className="p-2 text-right font-mono font-semibold tabular-nums">
+                            {totalPcsVal > 0
+                              ? formatNumber(totalPcsVal, 0)
+                              : ln.meter > 0
+                                ? `${formatNumber(ln.meter)} m`
+                                : "0"}
+                          </td>
+                          <td className="p-1.5">
+                            <Input
+                              type="number"
+                              step="0.001"
+                              value={ln.weight}
+                              onChange={(e) => updateLine(idx, { weight: Number(e.target.value) })}
+                              className="h-7 text-[11px] text-right font-mono font-semibold px-1.5"
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <Input
+                              type="number"
+                              step="0.01"
+                              value={ln.rate}
+                              onChange={(e) => {
+                                const r = Number(e.target.value);
+                                updateLine(idx, { rate: r });
+                                setAttachedChallan((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        items: prev.items.map((it) => ({ ...it, rate: r })),
+                                      }
+                                    : prev,
+                                );
+                              }}
+                              className="h-7 text-[11px] text-right font-mono px-1.5 border-primary/50"
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <Input
+                              type="number"
+                              step="0.5"
+                              value={ln.gstRate}
+                              onChange={(e) => updateLine(idx, { gstRate: Number(e.target.value) })}
+                              className="h-7 text-[11px] text-right font-mono px-1.5"
+                            />
+                          </td>
+                          <td className="p-2 text-right font-mono tabular-nums font-semibold">
+                            {formatNumber(ln.netAmount)}
+                          </td>
+                          <td className="p-1.5 text-center">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-[10px] px-2 gap-1 text-primary border-primary/40"
+                              onClick={() => {
+                                setPreviewChallanData(null);
+                                setViewChallanModal(true);
+                              }}
+                            >
+                              <FileText className="h-3 w-3" />
+                              View
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               ) : (
-                <table className="w-full text-[11px] min-w-[1150px]">
+                <table className="w-full text-[11px]">
                   <thead className="bg-muted/50 border-b text-muted-foreground">
                     <tr>
                       <th className="p-1.5 text-center w-8">#</th>
-                      <th className="p-1.5 text-left min-w-[170px]">Item / Yarn / Beam</th>
-                      <th className="p-1.5 text-left min-w-[110px]">
+                      <th className="p-1.5 text-left w-[140.051px]">Item / Yarn / Beam</th>
+                      <th className="text-left w-[129.2px] m-0 p-0!">
                         {activeVType === "purchase" || activeVType === "purchase_order"
                           ? "Beam / Carton No"
                           : "Taka"}
                       </th>
                       {activeVType !== "purchase" && <th className="p-1.5 text-left">Quality</th>}
-                      <th className="p-1.5 text-left w-20">HSN</th>
-                      <th className="p-1.5 text-left w-24">Unit</th>
-                      <th className="p-1.5 text-right w-16">Qty</th>
-                      <th className="p-1.5 text-right w-20">
+                      <th
+                        className={`p-1.5 text-left ${activeVType === "purchase" ? "w-[50px]" : "w-20"}`}
+                      >
+                        HSN
+                      </th>
+                      <th
+                        className={`p-1.5 text-left ${activeVType === "purchase" ? "w-[50px]" : "w-24"}`}
+                      >
+                        Unit
+                      </th>
+                      <th
+                        className={`p-1.5 text-right ${activeVType === "purchase" ? "w-[51px]" : "w-16"}`}
+                      >
+                        Qty
+                      </th>
+                      <th
+                        className={`p-1.5 text-right ${activeVType === "purchase" ? "w-[50px]" : "w-20"}`}
+                      >
                         {activeVType === "purchase" || activeVType === "purchase_order"
                           ? "Beam Mtr"
                           : "Meter"}
                       </th>
-                      <th className="p-1.5 text-right w-20">Net Wt (Kg)</th>
+                      <th
+                        className={`p-1.5 text-right ${activeVType === "purchase" ? "w-[65px]" : "w-20"}`}
+                      >
+                        Net Wt (Kg)
+                      </th>
                       {activeVType !== "purchase" && (
                         <th className="p-1.5 text-right w-20">Rate</th>
                       )}
@@ -2473,7 +2770,7 @@ export const TradeModule: React.FC<{
                             )}
                           </select>
                         </td>
-                        <td className="p-1">
+                        <td className="w-[140.897px] pb-0! pr-0! pl-[2px]! pt-0! ml-0 mr-0 mb-0">
                           {activeVType === "purchase" ||
                           activeVType === "purchase_order" ||
                           activeVType === "purchase_return" ? (
@@ -2481,7 +2778,7 @@ export const TradeModule: React.FC<{
                               value={ln.beamNumber || ""}
                               onChange={(e) => updateLine(idx, { beamNumber: e.target.value })}
                               placeholder="Beam/Carton No..."
-                              className="h-7 text-[11px] font-mono px-1.5"
+                              className="h-7 w-[132.926px] text-[11px] font-mono ml-0 mr-0 mb-0 pr-[12px] pl-0 pb-[2px] pt-0"
                             />
                           ) : (
                             <select
@@ -2540,7 +2837,7 @@ export const TradeModule: React.FC<{
                             step="0.01"
                             value={ln.qty}
                             onChange={(e) => updateLine(idx, { qty: Number(e.target.value) })}
-                            className="h-7 text-[11px] text-right font-mono px-1.5"
+                            className="no-spin h-7 text-[11px] text-right font-mono px-1.5"
                           />
                         </td>
                         <td className="p-1">
@@ -2549,7 +2846,7 @@ export const TradeModule: React.FC<{
                             step="0.01"
                             value={ln.meter}
                             onChange={(e) => updateLine(idx, { meter: Number(e.target.value) })}
-                            className="h-7 text-[11px] text-right font-mono px-1.5"
+                            className="no-spin h-7 text-[11px] text-right font-mono px-1.5"
                           />
                         </td>
                         <td className="p-1">
@@ -2559,7 +2856,7 @@ export const TradeModule: React.FC<{
                             value={ln.weight}
                             onChange={(e) => updateLine(idx, { weight: Number(e.target.value) })}
                             placeholder="XXX.XXX"
-                            className="h-7 text-[11px] text-right font-mono px-1.5"
+                            className="no-spin h-7 text-[11px] text-right font-mono px-1.5"
                           />
                         </td>
                         {activeVType !== "purchase" && (
@@ -2757,10 +3054,16 @@ export const TradeModule: React.FC<{
                     <span className="font-mono tabular-nums">{formatINR(totals.taxableValue)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">CGST + SGST / IGST</span>
-                    <span className="font-mono tabular-nums">
-                      {formatINR(totals.cgstTotal + totals.sgstTotal + totals.igstTotal)}
-                    </span>
+                    <span className="text-muted-foreground">CGST</span>
+                    <span className="font-mono tabular-nums">{formatINR(totals.cgstTotal)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">SGST</span>
+                    <span className="font-mono tabular-nums">{formatINR(totals.sgstTotal)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">IGST</span>
+                    <span className="font-mono tabular-nums">{formatINR(totals.igstTotal)}</span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Round Off</span>
@@ -2796,29 +3099,43 @@ export const TradeModule: React.FC<{
         subView === "credit_note" ||
         subView === "debit_note") && (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3 no-print">
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={
-                mode === "challan"
-                  ? "Search challan no, party, quality, agent..."
-                  : "Search voucher no, party, supplier inv..."
-              }
-              className="h-8 w-64 text-xs"
-            />
-            <Input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
-              className="h-8 w-36 text-xs font-mono"
-            />
-            <Input
-              type="date"
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-              className="h-8 w-36 text-xs font-mono"
-            />
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-3 no-print">
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={
+                  mode === "challan"
+                    ? "Search challan no, party, quality, agent..."
+                    : "Search voucher no, party, supplier inv..."
+                }
+                className="h-8 w-64 text-xs"
+              />
+              <Input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="h-8 w-36 text-xs font-mono"
+              />
+              <Input
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="h-8 w-36 text-xs font-mono"
+              />
+            </div>
+            {subView === "po" && (
+              <Button
+                size="sm"
+                className="h-8 text-xs gap-1"
+                onClick={() => {
+                  resetForm("purchase_order");
+                  setSubView("entry");
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" /> New Order
+              </Button>
+            )}
           </div>
 
           <div className="rounded-lg border bg-card overflow-x-auto">
@@ -3085,29 +3402,6 @@ export const TradeModule: React.FC<{
                                   Convert to Bill
                                 </Button>
                               )}
-                              {(v.voucherType === "purchase" || v.voucherType === "sales") &&
-                                v.status !== "cancelled" && (
-                                  <>
-                                    <Button
-                                      variant="outline"
-                                      size="sm"
-                                      className="h-7 px-1.5 text-[10px]"
-                                      title="Create Credit Note against this bill"
-                                      onClick={() => openNoteFromVoucher(v, "credit_note")}
-                                    >
-                                      CN
-                                    </Button>
-                                    <Button
-                                      variant="outline"
-                                      size="sm"
-                                      className="h-7 px-1.5 text-[10px]"
-                                      title="Create Debit Note against this bill"
-                                      onClick={() => openNoteFromVoucher(v, "debit_note")}
-                                    >
-                                      DN
-                                    </Button>
-                                  </>
-                                )}
                               <Button
                                 variant="ghost"
                                 size="icon"
@@ -3780,10 +4074,31 @@ export const TradeModule: React.FC<{
                       GSTIN: {String(printVoucher.details["partyGstin"] || "—")}
                     </div>
                   </div>
-                  <div className="text-right">
-                    {printVoucher.details["salesperson"] ? (
-                      <div>Agent: {String(printVoucher.details["salesperson"])}</div>
-                    ) : null}
+                  <div className="text-right space-y-1">
+                    <div className="flex items-center justify-end gap-2">
+                      {printVoucher.details["salesperson"] ? (
+                        <div>Agent: {String(printVoucher.details["salesperson"])}</div>
+                      ) : null}
+                      {Boolean(printVoucher.details["scannedChallan"]) && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-6 text-[10px] px-2 gap-1 no-print"
+                          onClick={() => {
+                            setPreviewChallanData(
+                              printVoucher.details[
+                                "scannedChallan"
+                              ] as ScannedPurchaseChallanResult,
+                            );
+                            setViewChallanModal(true);
+                          }}
+                        >
+                          <FileText className="h-3 w-3" />
+                          Challan
+                        </Button>
+                      )}
+                    </div>
                     {printVoucher.details["dueDate"] ? (
                       <div>Due Date: {String(printVoucher.details["dueDate"])}</div>
                     ) : null}
@@ -4277,6 +4592,165 @@ export const TradeModule: React.FC<{
               </div>
             )}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Full Scanned Challan Details Modal (Opened via Challan button next to Agent) */}
+      <Dialog
+        open={viewChallanModal}
+        onOpenChange={(open) => {
+          setViewChallanModal(open);
+          if (!open) setPreviewChallanData(null);
+        }}
+      >
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-sm">
+              <FileText className="h-4 w-4 text-primary" />
+              Scanned Challan Full Details
+            </DialogTitle>
+          </DialogHeader>
+          {(() => {
+            const challan = previewChallanData ?? attachedChallan;
+            if (!challan) {
+              return (
+                <div className="py-6 text-center text-xs text-muted-foreground">
+                  No challan attached to this purchase.
+                </div>
+              );
+            }
+            const isBeam = challan.docCategory === "beam";
+            const totalCount = challan.items.length;
+            const totalPcs = round2(
+              challan.items.reduce((s, it) => s + ((it.cheese || 0) + (it.cones || 0)), 0),
+            );
+            const totalMeter = round2(challan.items.reduce((s, it) => s + (it.beamMeter || 0), 0));
+            const totalWet = round2(challan.items.reduce((s, it) => s + (it.netWeight || 0), 0));
+            const totalAmt = round2(
+              challan.items.reduce(
+                (s, it) =>
+                  s +
+                  (it.netWeight > 0 ? it.netWeight : it.beamMeter > 0 ? it.beamMeter : 1) *
+                    (it.rate || 0),
+                0,
+              ),
+            );
+            return (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-md border bg-muted/20 p-3">
+                  <div>
+                    <span className="text-[10px] text-muted-foreground block">Party Name</span>
+                    <strong className="text-foreground">{challan.partyName || "—"}</strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-muted-foreground block">GSTIN</span>
+                    <strong className="font-mono text-foreground">{challan.gstNo || "—"}</strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-muted-foreground block">Challan No</span>
+                    <strong className="font-mono text-foreground">
+                      {challan.challanNo || "—"}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-muted-foreground block">Challan Date</span>
+                    <strong className="font-mono text-foreground">
+                      {challan.challanDate || "—"}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-md bg-muted/40 p-2.5 font-mono border">
+                  <div>
+                    <span className="text-[10px] text-muted-foreground block">
+                      {isBeam ? "Beam Count" : "Carton Count"}
+                    </span>
+                    <strong>{totalCount}</strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-muted-foreground block">
+                      {isBeam ? "Total Meters" : "Total Pcs (Cheese)"}
+                    </span>
+                    <strong>{isBeam ? `${formatNumber(totalMeter)} m` : totalPcs}</strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-muted-foreground block">Total Wet (Kg)</span>
+                    <strong>{formatNumber(totalWet, 3)} Kg</strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-muted-foreground block">Taxable Amount</span>
+                    <strong className="text-primary">{formatINR(totalAmt)}</strong>
+                  </div>
+                </div>
+
+                <div className="rounded border overflow-x-auto">
+                  <table className="w-full text-[11px]">
+                    <thead className="bg-muted/50 border-b text-muted-foreground">
+                      <tr>
+                        <th className="p-2 text-center w-8">#</th>
+                        <th className="p-2 text-left">Item / Quality</th>
+                        <th className="p-2 text-left">{isBeam ? "Beam No" : "Carton No"}</th>
+                        <th className="p-2 text-right">{isBeam ? "Beam Meter" : "Cheese / Pcs"}</th>
+                        <th className="p-2 text-right">Net Wt (Kg)</th>
+                        <th className="p-2 text-right">Rate</th>
+                        <th className="p-2 text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {challan.items.map((it, idx) => {
+                        const rowBasis =
+                          it.netWeight > 0 ? it.netWeight : it.beamMeter > 0 ? it.beamMeter : 1;
+                        const rowAmt = round2(rowBasis * (it.rate || 0));
+                        return (
+                          <tr key={idx} className="hover:bg-muted/20">
+                            <td className="p-2 text-center font-mono">{idx + 1}</td>
+                            <td className="p-2">
+                              <div className="font-medium">{it.itemName || it.quality || "—"}</div>
+                              {it.yarnCount && (
+                                <div className="text-[10px] text-muted-foreground">
+                                  Count: {it.yarnCount}
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-2 font-mono">
+                              {isBeam ? it.beamNo || "—" : it.cartonNo || "—"}
+                            </td>
+                            <td className="p-2 text-right font-mono tabular-nums">
+                              {isBeam
+                                ? `${formatNumber(it.beamMeter || 0)} m`
+                                : (it.cheese || 0) + (it.cones || 0)}
+                            </td>
+                            <td className="p-2 text-right font-mono tabular-nums">
+                              {formatNumber(it.netWeight || 0, 3)}
+                            </td>
+                            <td className="p-2 text-right font-mono tabular-nums">
+                              {formatNumber(it.rate || 0)}
+                            </td>
+                            <td className="p-2 text-right font-mono tabular-nums font-medium">
+                              {formatNumber(rowAmt)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="flex justify-end gap-2 border-t pt-3">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      setViewChallanModal(false);
+                      setPreviewChallanData(null);
+                    }}
+                  >
+                    Close
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
         </DialogContent>
       </Dialog>
     </div>

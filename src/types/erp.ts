@@ -13,6 +13,7 @@ export type MenuModuleId =
   | "beam"
   | "taka"
   | "stock"
+  | "store"
   | "production"
   | "quality_control"
   | "dispatch"

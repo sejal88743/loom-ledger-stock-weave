@@ -139,10 +139,9 @@ function RootComponent() {
     if (import.meta.env.DEV && typeof navigator !== "undefined" && "serviceWorker" in navigator) {
       void navigator.serviceWorker.getRegistrations().then((regs) => {
         for (const reg of regs) {
-          if (
-            reg.active?.scriptURL.includes("dev-sw.js") ||
-            reg.installing?.scriptURL.includes("dev-sw.js")
-          ) {
+          const url =
+            reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || "";
+          if (url.includes("dev-sw.js") || url.includes("/sw.js")) {
             void reg.unregister();
           }
         }

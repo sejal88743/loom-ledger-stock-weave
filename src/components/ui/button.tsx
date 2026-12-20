@@ -9,13 +9,17 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground shadow hover:bg-primary/90",
-        destructive: "bg-destructive text-destructive-foreground shadow-sm hover:bg-destructive/90",
+        default:
+          "bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white shadow-sm hover:from-blue-700 hover:via-indigo-700 hover:to-violet-700",
+        destructive:
+          "bg-gradient-to-r from-rose-600 to-red-600 text-white shadow-sm hover:from-rose-700 hover:to-red-700",
         outline:
-          "border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground",
-        secondary: "bg-secondary text-secondary-foreground shadow-sm hover:bg-secondary/80",
-        ghost: "hover:bg-accent hover:text-accent-foreground",
-        link: "text-primary underline-offset-4 hover:underline",
+          "border border-indigo-200 dark:border-indigo-700/70 bg-gradient-to-b from-white to-indigo-50/70 dark:from-slate-900 dark:to-indigo-950/50 text-indigo-800 dark:text-indigo-200 shadow-xs hover:from-indigo-50 hover:to-violet-50 dark:hover:from-indigo-950/70 dark:hover:to-violet-950/50",
+        secondary:
+          "bg-gradient-to-r from-teal-100 to-cyan-100 dark:from-teal-900/60 dark:to-cyan-900/60 text-teal-900 dark:text-teal-100 border border-teal-200/80 dark:border-teal-700/60 shadow-xs hover:from-teal-200 hover:to-cyan-200",
+        ghost:
+          "text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/40",
+        link: "text-indigo-600 dark:text-indigo-400 underline-offset-4 hover:underline",
       },
       size: {
         default: "h-9 px-4 py-2",
