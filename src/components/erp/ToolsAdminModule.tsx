@@ -24,11 +24,14 @@ import { toast } from "sonner";
 
 import { todayISO, useERP } from "@/contexts/ERPContext";
 import {
+  computeOverdueInterest,
   DEFAULT_APP_PREFERENCES,
+  DEFAULT_INTEREST_RATE_MONTHLY_PCT,
   formatINR,
   formatNumber,
   formatWhatsAppPhone,
   resolvePartyWhatsAppNumber,
+  resolveVoucherDueDate,
   round2,
 } from "@/lib/erp-math";
 import {
@@ -110,11 +113,15 @@ export const ToolsAdminModule: React.FC<{
     | "purchase"
     | "sales_outstanding"
     | "purchase_outstanding"
+    | "interest"
     | "stock"
     | "beam"
     | "taka"
     | "gst"
   >("sales");
+  const [interestFilter, setInterestFilter] = useState<
+    "all" | "pending" | "paid" | "receivable" | "payable"
+  >("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [partyFilter, setPartyFilter] = useState("");
@@ -165,9 +172,11 @@ export const ToolsAdminModule: React.FC<{
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [scanStatus, setScanStatus] = useState<ScanServiceStatus | null>(null);
   const [scanStatusError, setScanStatusError] = useState("");
-  const [isDarkTheme, setIsDarkTheme] = useState(() =>
-    typeof document !== "undefined" ? document.documentElement.classList.contains("dark") : false,
-  );
+  const [isDarkTheme, setIsDarkTheme] = useState(false);
+
+  useEffect(() => {
+    setIsDarkTheme(document.documentElement.classList.contains("dark"));
+  }, []);
 
   // Staff RBAC form
   const [staffUid, setStaffUid] = useState("");
@@ -200,7 +209,7 @@ export const ToolsAdminModule: React.FC<{
   useEffect(() => {
     if (mode !== "settings") return;
     let cancelled = false;
-    fetchScanServiceStatus()
+    fetchScanServiceStatus(true, appPrefs.geminiApiKey)
       .then((s) => {
         if (!cancelled) {
           setScanStatus(s);
@@ -215,7 +224,7 @@ export const ToolsAdminModule: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [mode]);
+  }, [mode, appPrefs.geminiApiKey]);
 
   useEffect(() => {
     if (!workspace) return;
@@ -415,6 +424,168 @@ export const ToolsAdminModule: React.FC<{
           summaryText: `Payable Bills: ${list.length} | Billed: ${formatINR(sumTotal)} | Paid: ${formatINR(sumPaid)} | Total Payable: ${formatINR(sumDue)}`,
         };
       }
+      if (reportType === "interest") {
+        const asOf = dateTo || todayISO();
+        const partyById = new Map(
+          masters.filter((m) => m.masterType === "party").map((m) => [m.id, m]),
+        );
+
+        type InterestRow = {
+          kind: "Receivable" | "Payable";
+          voucherNo: string;
+          billDate: string;
+          dueDate: string;
+          partyName: string;
+          paymentStatus: string;
+          billAmount: number;
+          balance: number;
+          overdueDays: number;
+          interestAmt: number;
+          interestPaid: number;
+          interestPending: number;
+          interestStatus: "Paid" | "Pending";
+        };
+
+        const records: InterestRow[] = [];
+
+        for (const v of filteredVouchers) {
+          if (v.voucherType !== "sales" && v.voucherType !== "purchase") continue;
+          const party = v.partyId ? partyById.get(v.partyId) : undefined;
+          const dueDate = resolveVoucherDueDate(v, party);
+          const isSettled = v.balanceAmount <= 0.01;
+          const calcAsOf = isSettled ? String(v.details["lastPaymentDate"] || asOf) : asOf;
+          const calcPrincipal = isSettled ? v.grandTotal : v.balanceAmount;
+          const calc = computeOverdueInterest({
+            principal: calcPrincipal,
+            dueDate,
+            asOfDate: calcAsOf,
+            monthlyRatePct: DEFAULT_INTEREST_RATE_MONTHLY_PCT,
+          });
+          const recordedInterest = round2(Number(v.details["lastInterestAmount"] ?? 0));
+          const recordedOverdue = Number(v.details["lastOverdueDays"] ?? 0);
+          const interestAmt = Math.max(calc.interestAmount, recordedInterest);
+          const overdueDays = Math.max(calc.overdueDays, recordedOverdue);
+          const rawStatus = String(v.details["interestStatus"] || "");
+          if (
+            overdueDays <= 0 &&
+            interestAmt <= 0 &&
+            rawStatus !== "paid" &&
+            rawStatus !== "pending"
+          ) {
+            continue;
+          }
+          const interestPaid = round2(Number(v.details["interestPaidAmount"] ?? 0));
+          const interestPending = Math.max(0, round2(interestAmt - interestPaid));
+          const interestStatus: "Paid" | "Pending" =
+            rawStatus === "paid" || (interestAmt > 0 && interestPending <= 0.01)
+              ? "Paid"
+              : "Pending";
+          const paymentStatus = isSettled ? "Paid" : v.paidAmount > 0.01 ? "Partial" : "Pending";
+
+          records.push({
+            kind: v.voucherType === "sales" ? "Receivable" : "Payable",
+            voucherNo: v.voucherNumber,
+            billDate: v.voucherDate,
+            dueDate,
+            partyName: v.partyName || "",
+            paymentStatus,
+            billAmount: v.grandTotal,
+            balance: v.balanceAmount,
+            overdueDays,
+            interestAmt,
+            interestPaid,
+            interestPending,
+            interestStatus,
+          });
+        }
+
+        // Include on-account Receipt/Payment vouchers carrying explicit interest status
+        for (const v of filteredVouchers) {
+          if (v.voucherType !== "receipt" && v.voucherType !== "payment") continue;
+          const adjIds = Array.isArray(v.details["adjustedInvoiceIds"])
+            ? (v.details["adjustedInvoiceIds"] as string[])
+            : [];
+          if (adjIds.length > 0) continue;
+          const rawStatus = String(v.details["interestStatus"] || "");
+          const interestAmt = round2(Number(v.details["interestAmount"] ?? 0));
+          if (rawStatus !== "paid" && rawStatus !== "pending" && interestAmt <= 0) continue;
+          const interestPaid =
+            rawStatus === "paid"
+              ? round2(Number(v.details["interestPaidAmount"] ?? interestAmt))
+              : 0;
+          const interestPending = Math.max(0, round2(interestAmt - interestPaid));
+          records.push({
+            kind: v.voucherType === "receipt" ? "Receivable" : "Payable",
+            voucherNo: v.voucherNumber,
+            billDate: v.voucherDate,
+            dueDate: v.voucherDate,
+            partyName: v.partyName || "",
+            paymentStatus: "On-Account",
+            billAmount: v.grandTotal,
+            balance: 0,
+            overdueDays: Number(v.details["overdueDays"] ?? 0),
+            interestAmt,
+            interestPaid,
+            interestPending,
+            interestStatus: rawStatus === "paid" ? "Paid" : "Pending",
+          });
+        }
+
+        const filteredInterest = records.filter((r) => {
+          if (interestFilter === "pending") return r.interestStatus === "Pending";
+          if (interestFilter === "paid") return r.interestStatus === "Paid";
+          if (interestFilter === "receivable") return r.kind === "Receivable";
+          if (interestFilter === "payable") return r.kind === "Payable";
+          return true;
+        });
+
+        const recPending = round2(
+          filteredInterest
+            .filter((r) => r.kind === "Receivable")
+            .reduce((s, r) => s + r.interestPending, 0),
+        );
+        const payPending = round2(
+          filteredInterest
+            .filter((r) => r.kind === "Payable")
+            .reduce((s, r) => s + r.interestPending, 0),
+        );
+        const totalPaidInt = round2(filteredInterest.reduce((s, r) => s + r.interestPaid, 0));
+
+        return {
+          title: `Interest Report (${DEFAULT_INTEREST_RATE_MONTHLY_PCT}% / Month after Due Days)`,
+          headers: [
+            "Type",
+            "Bill / Voucher",
+            "Date",
+            "Due Date",
+            "Party",
+            "Payment Status",
+            "Bill Amt",
+            "Balance",
+            "Overdue Days",
+            "Interest (1.5%/mo)",
+            "Interest Paid",
+            "Interest Pending",
+            "Interest Status",
+          ],
+          rows: filteredInterest.map((r) => [
+            r.kind,
+            r.voucherNo,
+            r.billDate,
+            r.dueDate,
+            r.partyName,
+            r.paymentStatus,
+            r.billAmount,
+            r.balance,
+            r.overdueDays,
+            r.interestAmt,
+            r.interestPaid,
+            r.interestPending,
+            r.interestStatus,
+          ]),
+          summaryText: `Entries: ${filteredInterest.length} | Receivable Int. Pending: ${formatINR(recPending)} | Payable Int. Pending: ${formatINR(payPending)} | Interest Paid/Received: ${formatINR(totalPaidInt)}`,
+        };
+      }
       if (reportType === "stock") {
         const items = masters.filter((m) => m.masterType === "item");
         const sumVal = round2(
@@ -549,11 +720,25 @@ export const ToolsAdminModule: React.FC<{
               <option value="purchase">Purchase Register Report</option>
               <option value="sales_outstanding">Sales Outstanding (Receivable)</option>
               <option value="purchase_outstanding">Purchase Outstanding (Payable)</option>
+              <option value="interest">Interest Report (1.5%/mo After Due Days)</option>
               <option value="stock">Stock Valuation Report</option>
               <option value="beam">Beam Utilization Report</option>
               <option value="taka">Taka Production & Stock Report</option>
               <option value="gst">GST Tax Register Report</option>
             </select>
+            {reportType === "interest" && (
+              <select
+                value={interestFilter}
+                onChange={(e) => setInterestFilter(e.target.value as typeof interestFilter)}
+                className="h-8 rounded border bg-background px-2 text-xs font-medium"
+              >
+                <option value="all">All Interest</option>
+                <option value="pending">Pending Interest Only</option>
+                <option value="paid">Interest Paid / Received</option>
+                <option value="receivable">Receivable (Sales)</option>
+                <option value="payable">Payable (Purchase)</option>
+              </select>
+            )}
             <Input
               type="date"
               value={dateFrom}
@@ -1580,18 +1765,40 @@ export const ToolsAdminModule: React.FC<{
                   </option>
                 </select>
               </div>
+              <div>
+                <Label className="text-xs">
+                  Manual Gemini API Key (Saved in Database / Workspace)
+                </Label>
+                <div className="flex gap-2 mt-1">
+                  <Input
+                    type="password"
+                    value={prefsForm.geminiApiKey || ""}
+                    onChange={(e) => setPrefsForm((p) => ({ ...p, geminiApiKey: e.target.value }))}
+                    placeholder="Enter Gemini API Key (e.g. AIzaSy...)"
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+                <p className="text-[10px] text-muted-foreground mt-1">
+                  Saved in database (<code className="font-mono">workspaces.app_preferences</code>)
+                  and synced across all devices.
+                </p>
+              </div>
               <div className="rounded-md border bg-muted/30 p-3 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[11px]">Gemini API Key Status (Server)</span>
+                  <span className="font-semibold text-[11px]">Gemini API Key Status</span>
                   <div className="flex items-center gap-1.5">
                     {scanStatus ? (
-                      scanStatus.configured ? (
-                        <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                          <CheckCircle2 className="h-3 w-3" /> Active
+                      !scanStatus.configured ? (
+                        <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                          <AlertTriangle className="h-3 w-3" /> Key Needed
+                        </span>
+                      ) : scanStatus.valid === false ? (
+                        <span className="inline-flex items-center gap-1 rounded bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-800 dark:bg-red-950/60 dark:text-red-300">
+                          <AlertTriangle className="h-3 w-3" /> Invalid Key
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                          <AlertTriangle className="h-3 w-3" /> Key Needed in Secrets
+                        <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                          <CheckCircle2 className="h-3 w-3" /> Active (Verified)
                         </span>
                       )
                     ) : (
@@ -1604,7 +1811,7 @@ export const ToolsAdminModule: React.FC<{
                       onClick={() => {
                         setScanStatus(null);
                         setScanStatusError("");
-                        void fetchScanServiceStatus()
+                        void fetchScanServiceStatus(true, prefsForm.geminiApiKey)
                           .then((s) => setScanStatus(s))
                           .catch((err) =>
                             setScanStatusError(
@@ -1614,15 +1821,28 @@ export const ToolsAdminModule: React.FC<{
                       }}
                       className="rounded border bg-background px-1.5 py-0.5 text-[10px] hover:bg-muted"
                     >
-                      Refresh
+                      Verify Key
                     </button>
                   </div>
                 </div>
+                {scanStatus?.valid === false && scanStatus.statusMessage && (
+                  <p className="text-[11px] font-medium text-red-700 dark:text-red-300">
+                    {scanStatus.statusMessage} — update{" "}
+                    <code className="font-mono">GEMINI_API_KEY</code> in{" "}
+                    <strong>AI Studio → Settings → Secrets</strong>, then click Verify Key.
+                  </p>
+                )}
                 <p className="text-[11px] text-muted-foreground">
-                  All Purchase, Taka Slip, and Visiting Card scans run using the{" "}
+                  All Purchase, Taka Slip, and Visiting Card scans run server-side using the{" "}
                   <strong className="text-foreground">Gemini Model</strong> chosen above together
-                  with your <code className="font-mono">GEMINI_API_KEY</code> set in{" "}
+                  with <code className="font-mono">GEMINI_API_KEY</code> managed in{" "}
                   <strong className="text-foreground">Settings &gt; Secrets</strong>.
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  Company profile, logo, theme colors, print layout, model choice, and module
+                  toggles are stored in{" "}
+                  <code className="font-mono">workspaces.app_preferences</code> in the Supabase /
+                  Lovable Cloud SQL schema for cross-device sync.
                 </p>
               </div>
             </div>
@@ -1938,6 +2158,14 @@ export const ToolsAdminModule: React.FC<{
             Restore JSON Snapshot
             <input type="file" accept=".json" className="hidden" onChange={handleRestoreFile} />
           </label>
+          <a
+            href="/loomledger_supabase_schema.sql"
+            download="loomledger_supabase_schema.sql"
+            className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-primary/5 text-primary px-3 h-8 text-xs font-medium hover:bg-primary/10"
+          >
+            <FileDown className="h-3.5 w-3.5" />
+            Download SQL Schema (Supabase / Lovable)
+          </a>
         </div>
       </div>
 

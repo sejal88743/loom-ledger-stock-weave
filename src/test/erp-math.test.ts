@@ -9,8 +9,10 @@ import {
   calculateTakaAverageWet,
   computeBeamMeterAfterTakaChange,
   computeLineItemAmounts,
+  computeOverdueInterest,
   computeVoucherTotals,
   DEFAULT_APP_PREFERENCES,
+  DEFAULT_INTEREST_RATE_MONTHLY_PCT,
   filterItemsForVoucherType,
   findPartyByGSTIN,
   formatWhatsAppPhone,
@@ -18,6 +20,7 @@ import {
   mergeAppPreferences,
   normalizeGSTIN,
   resolvePartyWhatsAppNumber,
+  resolveVoucherDueDate,
   validateGSTIN,
 } from "@/lib/erp-math";
 import { buildChallanPdfFile } from "@/lib/pdf-utils";
@@ -491,5 +494,159 @@ describe("Textile ERP Math & Double-Entry Accounting Invariants", () => {
     expect(rules).toContain("allow update: if false;");
     expect(rules).toContain("resource == null && workspaceId == ('ws_' + request.auth.uid)");
     expect(rules).toContain("'Delivered'");
+  });
+
+  it("computes overdue interest at 1.5% per month after due days and balances interest postings", () => {
+    expect(DEFAULT_INTEREST_RATE_MONTHLY_PCT).toBe(1.5);
+    const inv: VoucherRecord = {
+      id: "inv_int",
+      workspaceId: "ws_1",
+      ownerId: "u_1",
+      voucherType: "sales",
+      voucherNumber: "INV-101",
+      voucherDate: "2026-01-01",
+      partyId: "p1",
+      partyName: "Shree Tex",
+      status: "posted",
+      grandTotal: 100000,
+      paidAmount: 0,
+      balanceAmount: 100000,
+      details: {},
+    };
+    const party: MasterRecord = {
+      id: "p1",
+      workspaceId: "ws_1",
+      ownerId: "u_1",
+      masterType: "party",
+      code: "P1",
+      name: "Shree Tex",
+      active: true,
+      details: { creditDays: 30 },
+    };
+
+    const dueDate = resolveVoucherDueDate(inv, party);
+    expect(dueDate).toBe("2026-01-31");
+
+    // On due date: 0 interest
+    const onTime = computeOverdueInterest({
+      principal: 100000,
+      dueDate,
+      asOfDate: "2026-01-31",
+    });
+    expect(onTime.overdueDays).toBe(0);
+    expect(onTime.interestAmount).toBe(0);
+
+    // 30 days overdue on 100,000 @ 1.5%/mo = 1,500.00
+    const overdue = computeOverdueInterest({
+      principal: 100000,
+      dueDate,
+      asOfDate: "2026-03-02",
+    });
+    expect(overdue.overdueDays).toBe(30);
+    expect(overdue.interestAmount).toBe(1500);
+
+    // Receipt with paid interest balances Dr == Cr
+    const receipt: VoucherRecord = {
+      id: "rec_int",
+      workspaceId: "ws_1",
+      ownerId: "u_1",
+      voucherType: "receipt",
+      voucherNumber: "REC-101",
+      voucherDate: "2026-03-02",
+      partyId: "p1",
+      partyName: "Shree Tex",
+      status: "posted",
+      grandTotal: 100000,
+      paidAmount: 100000,
+      balanceAmount: 0,
+      details: {
+        interestStatus: "paid",
+        interestPaidAmount: 1500,
+      },
+    };
+    const recRows = buildDoubleEntryPostings({
+      workspaceId: "ws_1",
+      ownerId: "u_1",
+      voucher: receipt,
+    });
+    expect(
+      Math.abs(
+        recRows.reduce((s, r) => s + r.debit, 0) - recRows.reduce((s, r) => s + r.credit, 0),
+      ),
+    ).toBeLessThan(0.01);
+    expect(recRows.some((r) => r.accountCode === "INC-INT-4102" && r.credit === 1500)).toBe(true);
+
+    // Payment with paid interest balances Dr == Cr
+    const payment: VoucherRecord = {
+      ...receipt,
+      id: "pay_int",
+      voucherType: "payment",
+      voucherNumber: "PAY-101",
+    };
+    const payRows = buildDoubleEntryPostings({
+      workspaceId: "ws_1",
+      ownerId: "u_1",
+      voucher: payment,
+    });
+    expect(
+      Math.abs(
+        payRows.reduce((s, r) => s + r.debit, 0) - payRows.reduce((s, r) => s + r.credit, 0),
+      ),
+    ).toBeLessThan(0.01);
+    expect(payRows.some((r) => r.accountCode === "EXP-INT-5102" && r.debit === 1500)).toBe(true);
+  });
+
+  it("balances double-entry postings for credit_note and debit_note and filters items appropriately", () => {
+    const masters: MasterRecord[] = [
+      {
+        id: "it_5407",
+        workspaceId: "ws_1",
+        ownerId: "u_1",
+        masterType: "item",
+        code: "GRY-1",
+        name: "Grey Cloth",
+        active: true,
+        details: { hsn: "5407" },
+      },
+      {
+        id: "it_5402",
+        workspaceId: "ws_1",
+        ownerId: "u_1",
+        masterType: "item",
+        code: "YRN-1",
+        name: "Yarn",
+        active: true,
+        details: { hsn: "5402" },
+      },
+    ];
+    expect(filterItemsForVoucherType(masters, "credit_note", true).map((m) => m.id)).toEqual([
+      "it_5407",
+    ]);
+    expect(filterItemsForVoucherType(masters, "debit_note", true).map((m) => m.id)).toEqual([
+      "it_5402",
+    ]);
+
+    for (const vt of ["credit_note", "debit_note"] as const) {
+      const note: VoucherRecord = {
+        id: `n_${vt}`,
+        workspaceId: "ws_1",
+        ownerId: "u_1",
+        voucherType: vt,
+        voucherNumber: `${vt}-001`,
+        voucherDate: "2026-03-01",
+        partyId: "p1",
+        partyName: "Shree Tex",
+        status: "posted",
+        grandTotal: 1050,
+        paidAmount: 0,
+        balanceAmount: 1050,
+        details: { taxableValue: 1000, cgstTotal: 25, sgstTotal: 25, igstTotal: 0 },
+      };
+      const rows = buildDoubleEntryPostings({ workspaceId: "ws_1", ownerId: "u_1", voucher: note });
+      expect(rows.length).toBeGreaterThanOrEqual(2);
+      expect(
+        Math.abs(rows.reduce((s, r) => s + r.debit, 0) - rows.reduce((s, r) => s + r.credit, 0)),
+      ).toBeLessThan(0.01);
+    }
   });
 });

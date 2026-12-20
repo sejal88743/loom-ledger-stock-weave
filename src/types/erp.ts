@@ -133,6 +133,7 @@ export interface AppPreferences {
   defaultChallanNote: string;
   enableAiScan: boolean;
   geminiModel: ScanGeminiModel;
+  geminiApiKey: string;
   strictHsn5407ForSalesChallan: boolean;
   requireChallanForSales: boolean;
   autoBeamFromPurchase: boolean;
@@ -387,6 +388,8 @@ export interface ScannedPurchaseItem {
   quality: string;
   beamNo: string;
   beamMeter: number;
+  cartonNo: string;
+  cheese: number;
   netWeight: number;
   cartons: number;
   cones: number;

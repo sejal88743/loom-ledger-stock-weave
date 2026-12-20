@@ -315,7 +315,7 @@ export function buildDoubleEntryPostings(params: {
           "Direct Expenses",
           0,
           retAmt,
-          `Purchase Return ${voucherNumber}`,
+          `${voucherType === "debit_note" ? "Debit Note" : "Purchase Return"} ${voucherNumber}`,
         ),
       );
     if (cgst > 0)
@@ -431,7 +431,7 @@ export function buildDoubleEntryPostings(params: {
           "Sales Accounts",
           retAmt,
           0,
-          `Sales Return ${voucherNumber}`,
+          `${voucherType === "credit_note" ? "Credit Note" : "Sales Return"} ${voucherNumber}`,
         ),
       );
     if (cgst > 0)
@@ -485,7 +485,11 @@ export function buildDoubleEntryPostings(params: {
   } else if (voucherType === "receipt") {
     const discountAllowed = round2(Number(details["discountAllowed"] ?? 0));
     const tds = round2(Number(details["tdsAmount"] ?? 0));
-    const netCash = Math.max(0, round2(grandTotal - discountAllowed - tds));
+    const interestPaid =
+      details["interestStatus"] === "paid"
+        ? Math.max(0, round2(Number(details["interestPaidAmount"] ?? 0)))
+        : 0;
+    const netCash = Math.max(0, round2(grandTotal - discountAllowed - tds + interestPaid));
     if (netCash > 0)
       rows.push(
         makeEntry(
@@ -495,7 +499,7 @@ export function buildDoubleEntryPostings(params: {
           cashOrBankGroup,
           netCash,
           0,
-          `Receipt ${voucherNumber} from ${partyName}`,
+          `Receipt ${voucherNumber} from ${partyName}${interestPaid > 0 ? " (incl. Interest)" : ""}`,
         ),
       );
     if (discountAllowed > 0)
@@ -534,10 +538,27 @@ export function buildDoubleEntryPostings(params: {
         partyId,
       ),
     );
+    if (interestPaid > 0)
+      rows.push(
+        makeEntry(
+          seq++,
+          "INC-INT-4102",
+          "Interest Received A/c",
+          "Indirect Income",
+          0,
+          interestPaid,
+          `Overdue interest received ${voucherNumber}`,
+          partyId,
+        ),
+      );
   } else if (voucherType === "payment") {
     const discountReceived = round2(Number(details["discountReceived"] ?? 0));
     const tds = round2(Number(details["tdsAmount"] ?? 0));
-    const netCash = Math.max(0, round2(grandTotal - discountReceived - tds));
+    const interestPaid =
+      details["interestStatus"] === "paid"
+        ? Math.max(0, round2(Number(details["interestPaidAmount"] ?? 0)))
+        : 0;
+    const netCash = Math.max(0, round2(grandTotal - discountReceived - tds + interestPaid));
     rows.push(
       makeEntry(
         seq++,
@@ -550,6 +571,19 @@ export function buildDoubleEntryPostings(params: {
         partyId,
       ),
     );
+    if (interestPaid > 0)
+      rows.push(
+        makeEntry(
+          seq++,
+          "EXP-INT-5102",
+          "Interest Paid A/c",
+          "Indirect Expenses",
+          interestPaid,
+          0,
+          `Overdue interest paid ${voucherNumber}`,
+          partyId,
+        ),
+      );
     if (netCash > 0)
       rows.push(
         makeEntry(
@@ -559,7 +593,7 @@ export function buildDoubleEntryPostings(params: {
           cashOrBankGroup,
           0,
           netCash,
-          `Payment ${voucherNumber} paid`,
+          `Payment ${voucherNumber} paid${interestPaid > 0 ? " (incl. Interest)" : ""}`,
         ),
       );
     if (discountReceived > 0)
@@ -935,13 +969,19 @@ export function filterItemsForVoucherType(
   const activeItems = items.filter((m) => m.masterType === "item" && m.active !== false);
   if (!strictHsn5407) return activeItems;
 
-  if (voucherType === "challan" || voucherType === "sales" || voucherType === "sales_return") {
+  if (
+    voucherType === "challan" ||
+    voucherType === "sales" ||
+    voucherType === "sales_return" ||
+    voucherType === "credit_note"
+  ) {
     return activeItems.filter((m) => isHsn5407(m.details?.["hsn"]));
   }
   if (
     voucherType === "purchase" ||
     voucherType === "purchase_order" ||
-    voucherType === "purchase_return"
+    voucherType === "purchase_return" ||
+    voucherType === "debit_note"
   ) {
     return activeItems.filter((m) => !isHsn5407(m.details?.["hsn"]));
   }
@@ -963,6 +1003,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
     "NO ANY WEAVING DEFECT GUARANTEE ON GREY SO CHECK AND SEND MILL... ONLY PRINT QUALITY",
   enableAiScan: true,
   geminiModel: "gemini-helium",
+  geminiApiKey: "",
   strictHsn5407ForSalesChallan: true,
   requireChallanForSales: true,
   autoBeamFromPurchase: true,
@@ -1033,6 +1074,10 @@ export function mergeAppPreferences(raw?: Record<string, unknown> | null): AppPr
         : DEFAULT_APP_PREFERENCES.defaultChallanNote,
     enableAiScan: boolOr(src["enableAiScan"], DEFAULT_APP_PREFERENCES.enableAiScan),
     geminiModel,
+    geminiApiKey:
+      typeof src["geminiApiKey"] === "string"
+        ? src["geminiApiKey"].trim()
+        : DEFAULT_APP_PREFERENCES.geminiApiKey,
     strictHsn5407ForSalesChallan: boolOr(
       src["strictHsn5407ForSalesChallan"],
       DEFAULT_APP_PREFERENCES.strictHsn5407ForSalesChallan,
@@ -1103,4 +1148,50 @@ export function resolvePartyWhatsAppNumber(
       : `+${waDigits}`
     : "";
   return { raw, waDigits, display };
+}
+
+export const DEFAULT_INTEREST_RATE_MONTHLY_PCT = 1.5;
+
+export function resolveVoucherDueDate(voucher: VoucherRecord, party?: MasterRecord): string {
+  const explicitDue = String(voucher.details?.["dueDate"] ?? "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(explicitDue)) return explicitDue;
+  const creditDaysRaw = Number(
+    party?.details?.["creditDays"] ?? voucher.details?.["creditDays"] ?? 30,
+  );
+  const creditDays = Number.isFinite(creditDaysRaw) && creditDaysRaw >= 0 ? creditDaysRaw : 30;
+  const d = new Date(`${voucher.voucherDate}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return voucher.voucherDate;
+  d.setUTCDate(d.getUTCDate() + creditDays);
+  return d.toISOString().slice(0, 10);
+}
+
+export function computeOverdueInterest(params: {
+  principal: number;
+  dueDate: string;
+  asOfDate: string;
+  monthlyRatePct?: number;
+}): {
+  overdueDays: number;
+  monthlyRatePct: number;
+  interestAmount: number;
+} {
+  const principal = Math.max(0, Number(params.principal) || 0);
+  const monthlyRatePct =
+    params.monthlyRatePct !== undefined && Number.isFinite(params.monthlyRatePct)
+      ? Math.max(0, params.monthlyRatePct)
+      : DEFAULT_INTEREST_RATE_MONTHLY_PCT;
+  if (!params.dueDate || !params.asOfDate) {
+    return { overdueDays: 0, monthlyRatePct, interestAmount: 0 };
+  }
+  const dueMs = new Date(`${params.dueDate}T00:00:00Z`).getTime();
+  const asOfMs = new Date(`${params.asOfDate}T00:00:00Z`).getTime();
+  if (Number.isNaN(dueMs) || Number.isNaN(asOfMs)) {
+    return { overdueDays: 0, monthlyRatePct, interestAmount: 0 };
+  }
+  const overdueDays = Math.max(0, Math.floor((asOfMs - dueMs) / 86400000));
+  if (overdueDays <= 0 || principal <= 0 || monthlyRatePct <= 0) {
+    return { overdueDays, monthlyRatePct, interestAmount: 0 };
+  }
+  const interestAmount = round2((principal * (monthlyRatePct / 100) * overdueDays) / 30);
+  return { overdueDays, monthlyRatePct, interestAmount };
 }

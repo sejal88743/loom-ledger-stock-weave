@@ -95,21 +95,10 @@ const OTHER_MASTERS: MasterDef[] = [
     ],
   },
   {
-    type: "godown",
-    label: "Godown / Warehouse",
-    prefix: "GDN",
-    fields: [
-      { key: "location", label: "Location / Address" },
-      { key: "incharge", label: "Godown Incharge" },
-      { key: "capacity", label: "Storage Capacity" },
-    ],
-  },
-  {
     type: "rack",
     label: "Rack / Location",
     prefix: "RCK",
     fields: [
-      { key: "godown", label: "Parent Godown" },
       { key: "aisle", label: "Aisle / Row" },
       { key: "capacity", label: "Max Takas / Units", type: "number" },
     ],
@@ -373,7 +362,12 @@ export const MastersModule: React.FC = () => {
     if (!file) return;
     setScanningCard(true);
     try {
-      const res = await scanDocumentFile(file, "visiting_card", appPrefs.geminiModel);
+      const res = await scanDocumentFile(
+        file,
+        "visiting_card",
+        appPrefs.geminiModel,
+        appPrefs.geminiApiKey,
+      );
       const normGstin = normalizeGSTIN(res.gstNo);
       const existingByGstin = normGstin
         ? findPartyByGSTIN(

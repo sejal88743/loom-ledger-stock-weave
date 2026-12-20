@@ -518,11 +518,6 @@ export function buildVoucherPdfFile(
   doc.setFontSize(isThermal ? 7 : 8.5);
   y += 4.5;
   doc.text(`GSTIN: ${partyGstin}${partyPhone ? ` | Mobile: ${partyPhone}` : ""}`, margin, y);
-  if (!isThermal && voucher.details["godown"]) {
-    doc.text(`Godown: ${String(voucher.details["godown"])}`, pageW - margin, y, {
-      align: "right",
-    });
-  }
   y += 5;
 
   const lineItems = (voucher.details["items"] as VoucherLineItem[] | undefined) ?? [];

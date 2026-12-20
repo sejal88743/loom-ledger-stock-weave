@@ -65,6 +65,8 @@ const PURCHASE_CHALLAN_SCHEMA = {
           quality: { type: "string" },
           beamNo: { type: "string" },
           beamMeter: { type: "number" },
+          cartonNo: { type: "string" },
+          cheese: { type: "number" },
           netWeight: { type: "number" },
           cartons: { type: "number" },
           cones: { type: "number" },
@@ -118,8 +120,51 @@ function round2(n: number): number {
 
 export async function handleScanDocumentRequest(request: Request): Promise<Response> {
   if (request.method === "GET") {
+    const url = new URL(request.url);
+    const headerKey = request.headers.get("x-goog-api-key")?.trim();
+    const queryKey = url.searchParams.get("apiKey")?.trim();
+    const apiKey = headerKey || queryKey || process.env["GEMINI_API_KEY"]?.trim();
+    const configured = Boolean(apiKey);
+    const verify = url.searchParams.get("verify") === "true";
+
+    let valid: boolean | null = configured ? null : false;
+    let statusMessage = configured
+      ? "API key detected"
+      : "Missing Gemini API key (add in Settings or AI Studio Secrets)";
+
+    if (configured && verify && apiKey) {
+      try {
+        const res = await fetch(
+          "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
+          {
+            method: "GET",
+            headers: { "x-goog-api-key": apiKey },
+          },
+        );
+        if (res.ok) {
+          valid = true;
+          statusMessage = "Gemini API key verified and ready";
+        } else {
+          valid = false;
+          let errMsg = `HTTP ${res.status}`;
+          try {
+            const j = (await res.json()) as { error?: { message?: string } };
+            if (j.error?.message) errMsg = j.error.message;
+          } catch {
+            // Keep HTTP status fallback
+          }
+          statusMessage = errMsg;
+        }
+      } catch (err) {
+        valid = false;
+        statusMessage = err instanceof Error ? err.message : "Unable to verify Gemini API key";
+      }
+    }
+
     return Response.json({
-      configured: Boolean(process.env["GEMINI_API_KEY"]?.trim()),
+      configured,
+      valid,
+      statusMessage,
       defaultModel: "gemini-helium" satisfies ScanGeminiModel,
       allowedModels: [...ALLOWED_SCAN_MODELS],
     });
@@ -129,27 +174,37 @@ export async function handleScanDocumentRequest(request: Request): Promise<Respo
     return Response.json({ error: "Method not allowed" }, { status: 405 });
   }
 
-  const apiKey = process.env["GEMINI_API_KEY"]?.trim();
-  if (!apiKey) {
-    return Response.json(
-      {
-        error:
-          "Document scanner AI service is not configured on the server (missing GEMINI_API_KEY).",
-      },
-      { status: 503 },
-    );
-  }
-
-  let body: { mode?: unknown; mimeType?: unknown; data?: unknown; model?: unknown };
+  let body: {
+    mode?: unknown;
+    mimeType?: unknown;
+    data?: unknown;
+    model?: unknown;
+    geminiApiKey?: unknown;
+  };
   try {
     body = (await request.json()) as {
       mode?: unknown;
       mimeType?: unknown;
       data?: unknown;
       model?: unknown;
+      geminiApiKey?: unknown;
     };
   } catch {
     return Response.json({ error: "Invalid JSON request body" }, { status: 400 });
+  }
+
+  const bodyKey = typeof body.geminiApiKey === "string" ? body.geminiApiKey.trim() : "";
+  const headerKey = request.headers.get("x-goog-api-key")?.trim();
+  const apiKey = headerKey || bodyKey || process.env["GEMINI_API_KEY"]?.trim();
+
+  if (!apiKey) {
+    return Response.json(
+      {
+        error:
+          "Document scanner AI service is not configured (add Gemini API key in Settings or AI Studio Secrets).",
+      },
+      { status: 503 },
+    );
   }
 
   const rawModel = String(body.model ?? "gemini-helium").trim();
@@ -200,9 +255,9 @@ export async function handleScanDocumentRequest(request: Request): Promise<Respo
       : mode === "purchase_challan"
         ? [
             "Extract supplier and line item details from this textile Beam challan or Yarn Carton challan/bill (image or PDF).",
-            "Set docCategory to 'beam' if it lists weaver/sizing beams (beam no, beam meter, net weight) or 'yarn_carton' if it lists yarn cartons/cones/boxes.",
+            "Set docCategory to 'beam' if it lists weaver/sizing beams (beam no, beam meter, net weight) or 'yarn_carton' if it lists yarn cartons, Crtn No, and Cheese (pcs/cones per carton).",
             "Extract partyName (supplier company name, NOT the buyer), partyAddress, gstNo (15-character supplier GSTIN uppercase without spaces), contactNo (supplier mobile/phone), challanNo, challanDate (YYYY-MM-DD).",
-            "For each item extract: itemName (beam quality or yarn name), quality, beamNo (if beam), beamMeter (numeric meters for beam else 0), netWeight (numeric kg net weight), cartons (number of cartons/boxes if yarn else 0), cones (if printed else 0), yarnCount (e.g. 60s, 80D), rate (unit rate if printed else 0), gstRate (GST % if printed else 5), hsn (HSN code if printed).",
+            "For each line item extract: itemName (quality or yarn name, e.g. from top quality heading like SEMI DULL CREPE S), quality, beamNo (if beam), beamMeter (numeric meters for beam else 0), cartonNo (Carton No / Crtn No string e.g. G11132 if yarn carton challan), cheese (Cheese / pcs count number per carton if printed else 0), netWeight (numeric kg net weight), cartons (number of cartons if printed else 1), cones (if printed else 0), yarnCount (e.g. 60s, 75D), rate (unit rate if printed else 0), gstRate (GST % if printed else 5), hsn (HSN code if printed).",
             "Return strict JSON matching the schema.",
           ].join(" ")
         : [
@@ -312,6 +367,8 @@ export async function handleScanDocumentRequest(request: Request): Promise<Respo
       quality: String(it["quality"] ?? it["itemName"] ?? "").trim(),
       beamNo: String(it["beamNo"] ?? "").trim(),
       beamMeter: round2(Number(it["beamMeter"] ?? 0)),
+      cartonNo: String(it["cartonNo"] ?? "").trim(),
+      cheese: round2(Number(it["cheese"] ?? 0)),
       netWeight: round2(Number(it["netWeight"] ?? 0)),
       cartons: round2(Number(it["cartons"] ?? 0)),
       cones: round2(Number(it["cones"] ?? 0)),
@@ -337,15 +394,23 @@ export async function handleScanDocumentRequest(request: Request): Promise<Respo
     };
     return Response.json(payload);
   } catch (err) {
-    console.error("scan-document error:", err);
-    return Response.json(
-      {
-        error:
-          err instanceof Error
-            ? `Document scan failed: ${err.message}`
-            : "Document scan failed. Please retry with a clearer image.",
-      },
-      { status: 500 },
-    );
+    const apiErr = err as { statusCode?: number; status?: number; body?: string; message?: string };
+    let detail = err instanceof Error ? err.message : "Document scan failed.";
+    if (typeof apiErr?.body === "string" && apiErr.body.trim()) {
+      try {
+        const parsedErr = JSON.parse(apiErr.body) as
+          { error?: { message?: string } } | Array<{ error?: { message?: string } }>;
+        const msg = Array.isArray(parsedErr)
+          ? parsedErr[0]?.error?.message
+          : parsedErr?.error?.message;
+        if (msg) detail = msg;
+      } catch {
+        detail = apiErr.body.slice(0, 240);
+      }
+    }
+    const rawStatus = apiErr?.statusCode ?? apiErr?.status ?? 500;
+    const status = rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+    console.error("scan-document error:", rawStatus, detail);
+    return Response.json({ error: `Document scan failed: ${detail}` }, { status });
   }
 }

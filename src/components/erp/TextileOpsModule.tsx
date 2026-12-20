@@ -272,7 +272,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     "Initial Mtr",
                     "Balance Mtr",
                     "Net Wt",
-                    "Godown",
                   ],
                   filteredBeams.map((b) => [
                     b.beamNumber,
@@ -283,7 +282,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     b.initialMeter,
                     b.currentMeter,
                     b.netWeight,
-                    b.godown || "",
                   ]),
                 )
               }
@@ -352,7 +350,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 <th className="p-2.5 text-right">Initial Mtr</th>
                 <th className="p-2.5 text-right">Remaining Mtr</th>
                 <th className="p-2.5 text-right">Net Wt (Kg)</th>
-                <th className="p-2.5 text-left">Godown</th>
                 <th className="p-2.5 text-left">Status</th>
                 <th className="p-2.5 text-right no-print">Actions</th>
               </tr>
@@ -360,7 +357,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
             <tbody className="divide-y">
               {filteredBeams.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="p-8 text-center text-muted-foreground">
+                  <td colSpan={9} className="p-8 text-center text-muted-foreground">
                     No beam records found. Beams auto-add when saved from Purchase challan/bill.
                   </td>
                 </tr>
@@ -383,7 +380,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                       {formatNumber(b.currentMeter)}
                     </td>
                     <td className="p-2.5 text-right font-mono">{formatNumber(b.netWeight)}</td>
-                    <td className="p-2.5">{b.godown || "Main Godown"}</td>
                     <td className="p-2.5">{b.status}</td>
                     <td className="p-2.5 text-right no-print whitespace-nowrap">
                       <Button
@@ -543,14 +539,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     setBeamForm((p) => ({ ...p, totalEnds: Number(e.target.value) }))
                   }
                   className="h-8 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <Label className="text-xs">Godown</Label>
-                <Input
-                  value={String(beamForm["godown"] || "Main Godown")}
-                  onChange={(e) => setBeamForm((p) => ({ ...p, godown: e.target.value }))}
-                  className="h-8 text-xs"
                 />
               </div>
               <div>
@@ -836,7 +824,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     "Meter",
                     "Net Wt",
                     "Avg Wet",
-                    "Godown",
                     "Status",
                   ],
                   filteredTakas.map((t) => [
@@ -848,7 +835,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     t.meter,
                     t.netWeight,
                     t.averageWet,
-                    t.godown || "",
                     t.status,
                   ]),
                 )
@@ -1192,14 +1178,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 />
               </div>
               <div>
-                <Label className="text-xs">Godown</Label>
-                <Input
-                  value={String(takaForm["godown"] || "Main Godown")}
-                  onChange={(e) => setTakaForm((p) => ({ ...p, godown: e.target.value }))}
-                  className="h-8 text-xs"
-                />
-              </div>
-              <div>
                 <Label className="text-xs">Grade</Label>
                 <Input
                   value={String(takaForm["grade"] || "A")}
@@ -1387,7 +1365,12 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 if (!file) return;
                 setScanningTaka(true);
                 try {
-                  const result = await scanDocumentFile(file, "taka_slip", appPrefs.geminiModel);
+                  const result = await scanDocumentFile(
+                    file,
+                    "taka_slip",
+                    appPrefs.geminiModel,
+                    appPrefs.geminiApiKey,
+                  );
                   if (result.rows.length === 0) {
                     toast.error("No Taka rows detected in the document. Try a clearer image.");
                     return;
@@ -2027,7 +2010,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   <th className="p-2.5 text-left">Voucher No</th>
                   <th className="p-2.5 text-left">Item</th>
                   <th className="p-2.5 text-left">Taka / Beam</th>
-                  <th className="p-2.5 text-left">Godown</th>
                   <th className="p-2.5 text-right">In</th>
                   <th className="p-2.5 text-right">Out</th>
                   <th className="p-2.5 text-right">Value</th>
@@ -2045,7 +2027,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         .filter(Boolean)
                         .join(" / ") || "—"}
                     </td>
-                    <td className="p-2.5">{sl.godown}</td>
                     <td className="p-2.5 text-right font-mono text-emerald-600">
                       {sl.stockIn > 0 ? formatNumber(sl.stockIn) : "—"}
                     </td>

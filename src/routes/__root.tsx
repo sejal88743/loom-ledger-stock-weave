@@ -83,7 +83,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       {
         name: "description",
         content:
-          "Complete textile ERP managing yarn & fabric masters, weaving beams, taka rolls, multi-godown inventory, GST billing, challans, and double-entry accounting.",
+          "Complete textile ERP managing yarn & fabric masters, weaving beams, taka rolls, inventory, GST billing, challans, and double-entry accounting.",
       },
       { name: "theme-color", content: "#0F172A" },
       { name: "mobile-web-app-capable", content: "yes" },
@@ -94,7 +94,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       {
         property: "og:description",
         content:
-          "Complete textile ERP managing yarn & fabric masters, weaving beams, taka rolls, multi-godown inventory, GST billing, challans, and double-entry accounting.",
+          "Complete textile ERP managing yarn & fabric masters, weaving beams, taka rolls, inventory, GST billing, challans, and double-entry accounting.",
       },
       { property: "og:type", content: "website" },
     ],
@@ -120,11 +120,11 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function RootShell({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
       </head>
-      <body>
+      <body suppressHydrationWarning>
         {children}
         <Scripts />
       </body>

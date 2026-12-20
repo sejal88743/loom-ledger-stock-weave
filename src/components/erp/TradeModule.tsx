@@ -140,7 +140,9 @@ export const TradeModule: React.FC<{
     saveOperation,
   } = useERP();
 
-  const [subView, setSubView] = useState<"entry" | "register" | "po" | "summary">("register");
+  const [subView, setSubView] = useState<
+    "entry" | "register" | "po" | "credit_note" | "debit_note" | "summary"
+  >("register");
   const [activeVType, setActiveVType] = useState<VoucherType>(mode);
   const [search, setSearch] = useState("");
   const [dateFrom, setDateFrom] = useState("");
@@ -171,6 +173,9 @@ export const TradeModule: React.FC<{
   const [paidAmount, setPaidAmount] = useState(0);
   const [fromChallanId, setFromChallanId] = useState<string | undefined>(undefined);
   const [fromPoId, setFromPoId] = useState<string | undefined>(undefined);
+  const [refBillId, setRefBillId] = useState("");
+  const [refBillNo, setRefBillNo] = useState("");
+  const [noteReason, setNoteReason] = useState("Rate Difference");
   const [lines, setLines] = useState<VoucherLineItem[]>([blankLine(1)]);
 
   // Fast Challan State (1 Quality/Item selected once + rapid Taka No / Srl / Meters entry)
@@ -332,6 +337,10 @@ export const TradeModule: React.FC<{
         return "INV";
       case "sales_return":
         return "SR";
+      case "credit_note":
+        return "CN";
+      case "debit_note":
+        return "DN";
       case "challan":
         return "CHL";
       default:
@@ -363,6 +372,9 @@ export const TradeModule: React.FC<{
     setPaidAmount(0);
     setFromChallanId(undefined);
     setFromPoId(undefined);
+    setRefBillId("");
+    setRefBillNo("");
+    setNoteReason("Rate Difference");
     setLines([blankLine(1)]);
 
     // Reset fast challan fields
@@ -552,7 +564,12 @@ export const TradeModule: React.FC<{
     if (!file) return;
     setScanningPurchase(true);
     try {
-      const res = await scanDocumentFile(file, "purchase_challan", appPrefs.geminiModel);
+      const res = await scanDocumentFile(
+        file,
+        "purchase_challan",
+        appPrefs.geminiModel,
+        appPrefs.geminiApiKey,
+      );
       setPurchaseScanDraft(res);
       toast.success(
         `Scanned ${res.docCategory === "beam" ? "Beam Challan" : "Yarn Carton Challan"} (${res.items.length} item${res.items.length === 1 ? "" : "s"})`,
@@ -658,7 +675,15 @@ export const TradeModule: React.FC<{
             hsn: it.hsn || String(matchedItem?.details["hsn"] || ""),
             beamNumber: it.beamNo,
             unit,
-            qty: isBeam ? 1 : it.cartons > 0 ? it.cartons : it.netWeight > 0 ? it.netWeight : 1,
+            qty: isBeam
+              ? 1
+              : it.cheese > 0
+                ? it.cheese
+                : it.cartons > 0
+                  ? it.cartons
+                  : it.netWeight > 0
+                    ? it.netWeight
+                    : 1,
             meter: round2(it.beamMeter),
             weight: round2(it.netWeight),
             rate: round2(it.rate || Number(matchedItem?.details["purchaseRate"] ?? 0)),
@@ -666,10 +691,14 @@ export const TradeModule: React.FC<{
             discountAmt: 0,
             gstRate: it.gstRate || Number(matchedItem?.details["gstRate"] ?? 5),
             otherCharges: 0,
-            remarks:
-              it.cartons > 0
-                ? `${it.cartons} Cartons${it.cones > 0 ? ` · ${it.cones} Cones` : ""}`
-                : "",
+            remarks: [
+              it.cartonNo ? `Crtn: ${it.cartonNo}` : "",
+              it.cheese > 0 ? `Cheese: ${it.cheese}` : "",
+              it.cartons > 0 ? `${it.cartons} Cartons` : "",
+              it.cones > 0 ? `${it.cones} Cones` : "",
+            ]
+              .filter(Boolean)
+              .join(" · "),
           },
           scanInterstate,
           false,
@@ -696,7 +725,8 @@ export const TradeModule: React.FC<{
     const isPur =
       activeVType === "purchase" ||
       activeVType === "purchase_order" ||
-      activeVType === "purchase_return";
+      activeVType === "purchase_return" ||
+      activeVType === "debit_note";
     updateLine(idx, {
       itemId: it.id,
       itemCode: it.code,
@@ -753,6 +783,9 @@ export const TradeModule: React.FC<{
     setPaidAmount(v.paidAmount);
     setFromChallanId(v.details["fromChallanId"] ? String(v.details["fromChallanId"]) : undefined);
     setFromPoId(v.details["fromPoId"] ? String(v.details["fromPoId"]) : undefined);
+    setRefBillId(String(v.details["refBillId"] || ""));
+    setRefBillNo(String(v.details["refBillNo"] || ""));
+    setNoteReason(String(v.details["noteReason"] || "Rate Difference"));
 
     if (v.voucherType === "challan") {
       const entries = extractChallanEntries(v);
@@ -833,6 +866,29 @@ export const TradeModule: React.FC<{
     const poItems = (po.details["items"] as VoucherLineItem[] | undefined) ?? [];
     setLines(poItems.length > 0 ? poItems : [blankLine(1)]);
     setRemarks(`Against PO ${po.voucherNumber}`);
+    setSubView("entry");
+  };
+
+  const openNoteFromVoucher = (source: VoucherRecord, noteType: "credit_note" | "debit_note") => {
+    resetForm(noteType);
+    setActiveVType(noteType);
+    setVoucherNumber(nextVoucherNumber(noteType === "credit_note" ? "CN" : "DN", noteType));
+    setPartyId(source.partyId || "");
+    setPartyName(source.partyName || "");
+    setPartyAddress(String(source.details["partyAddress"] || ""));
+    setPartyGstin(String(source.details["partyGstin"] || ""));
+    setPartyStateCode(String(source.details["partyStateCode"] || workspace?.stateCode || "24"));
+    setGodown(String(source.details["godown"] || "Main Godown"));
+    setRefBillId(source.id);
+    setRefBillNo(source.voucherNumber);
+    setNoteReason("Rate Difference");
+    const srcItems = (source.details["items"] as VoucherLineItem[] | undefined) ?? [];
+    setLines(
+      srcItems.length > 0 ? srcItems.map((it, idx) => ({ ...it, srNo: idx + 1 })) : [blankLine(1)],
+    );
+    setRemarks(
+      `${noteType === "credit_note" ? "Credit Note" : "Debit Note"} against ${source.voucherNumber}`,
+    );
     setSubView("entry");
   };
 
@@ -1083,11 +1139,21 @@ export const TradeModule: React.FC<{
           igstTotal: totals.igstTotal,
           freight: totals.freight,
           roundOff: totals.roundOff,
+          ...(activeVType === "credit_note" || activeVType === "debit_note"
+            ? {
+                noteOrigin: mode,
+                refBillId,
+                refBillNo,
+                noteReason,
+              }
+            : {}),
         },
       });
       toast.success(`${voucherNumber} saved & posted to Stock and Ledger`);
+      const nextView =
+        activeVType === "credit_note" || activeVType === "debit_note" ? activeVType : "register";
       resetForm(mode);
-      setSubView("register");
+      setSubView(nextView);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to save voucher");
     } finally {
@@ -1097,10 +1163,24 @@ export const TradeModule: React.FC<{
 
   // Register filtering
   const registerList = useMemo(() => {
-    const targetTypes: VoucherType[] = subView === "po" ? ["purchase_order"] : [mode];
+    const targetTypes: VoucherType[] =
+      subView === "po"
+        ? ["purchase_order"]
+        : subView === "credit_note"
+          ? ["credit_note"]
+          : subView === "debit_note"
+            ? ["debit_note"]
+            : [mode];
     const q = search.trim().toLowerCase();
     return vouchers
       .filter((v) => targetTypes.includes(v.voucherType))
+      .filter((v) => {
+        if (subView === "credit_note" || subView === "debit_note") {
+          const origin = String(v.details["noteOrigin"] || "");
+          if (origin && origin !== mode) return false;
+        }
+        return true;
+      })
       .filter((v) => {
         if (dateFrom && v.voucherDate < dateFrom) return false;
         if (dateTo && v.voucherDate > dateTo) return false;
@@ -1305,6 +1385,64 @@ export const TradeModule: React.FC<{
                 }}
               >
                 + New PO
+              </Button>
+            </>
+          )}
+          {(mode === "purchase" || mode === "sales") && (
+            <>
+              <Button
+                variant={subView === "credit_note" ? "default" : "outline"}
+                size="sm"
+                className="h-8 text-xs"
+                onClick={() => setSubView("credit_note")}
+              >
+                Credit Notes (
+                {
+                  vouchers.filter((v) => {
+                    if (v.voucherType !== "credit_note") return false;
+                    const origin = String(v.details["noteOrigin"] || "");
+                    return !origin || origin === mode;
+                  }).length
+                }
+                )
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs"
+                onClick={() => {
+                  resetForm("credit_note");
+                  setSubView("entry");
+                }}
+              >
+                + Credit Note
+              </Button>
+              <Button
+                variant={subView === "debit_note" ? "default" : "outline"}
+                size="sm"
+                className="h-8 text-xs"
+                onClick={() => setSubView("debit_note")}
+              >
+                Debit Notes (
+                {
+                  vouchers.filter((v) => {
+                    if (v.voucherType !== "debit_note") return false;
+                    const origin = String(v.details["noteOrigin"] || "");
+                    return !origin || origin === mode;
+                  }).length
+                }
+                )
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs"
+                onClick={() => {
+                  resetForm("debit_note");
+                  setSubView("entry");
+                }}
+              >
+                + Debit Note
               </Button>
             </>
           )}
@@ -2041,21 +2179,52 @@ export const TradeModule: React.FC<{
                 </>
               )}
 
-              <div>
-                <Label className="text-xs">Godown</Label>
-                <Input
-                  value={godown}
-                  readOnly={isChallanLockedSales}
-                  onChange={(e) => setGodown(e.target.value)}
-                  list="ll_godowns"
-                  className={`h-8 text-xs ${isChallanLockedSales ? "bg-muted/40" : ""}`}
-                />
-                <datalist id="ll_godowns">
-                  {godowns.map((g) => (
-                    <option key={g.id} value={g.name} />
-                  ))}
-                </datalist>
-              </div>
+              {(activeVType === "credit_note" || activeVType === "debit_note") && (
+                <>
+                  <div>
+                    <Label className="text-xs">
+                      Against {mode === "purchase" ? "Purchase" : "Sales"} Bill
+                    </Label>
+                    <select
+                      value={refBillId}
+                      onChange={(e) => {
+                        const chosen = vouchers.find((v) => v.id === e.target.value);
+                        setRefBillId(e.target.value);
+                        setRefBillNo(chosen?.voucherNumber || "");
+                        if (chosen?.partyId && !partyId) handleSelectParty(chosen.partyId);
+                      }}
+                      className="h-8 w-full rounded border bg-background px-2 text-xs font-mono"
+                    >
+                      <option value="">-- Optional Bill Ref --</option>
+                      {vouchers
+                        .filter((v) => v.voucherType === mode && v.status !== "cancelled")
+                        .sort((a, b) => b.voucherDate.localeCompare(a.voucherDate))
+                        .map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.voucherNumber} · {b.partyName} ({formatINR(b.grandTotal)})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <Label className="text-xs">Note Reason</Label>
+                    <select
+                      value={noteReason}
+                      onChange={(e) => setNoteReason(e.target.value)}
+                      className="h-8 w-full rounded border bg-background px-2 text-xs"
+                    >
+                      <option value="Rate Difference">Rate Difference</option>
+                      <option value="Quality / Damage Claim">Quality / Damage Claim</option>
+                      <option value="Quantity / Meter Shortage">Quantity / Meter Shortage</option>
+                      <option value="Cash Discount / Rebate">Cash Discount / Rebate</option>
+                      <option value="Interest Adjustment">Interest Adjustment</option>
+                      <option value="Goods Return">Goods Return</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+                </>
+              )}
+
               <div>
                 <Label className="text-xs">Due Date</Label>
                 <Input
@@ -2531,8 +2700,11 @@ export const TradeModule: React.FC<{
           </form>
         )}
 
-      {/* Register / Purchase Orders */}
-      {(subView === "register" || subView === "po") && (
+      {/* Register / Purchase Orders / Credit Note / Debit Note */}
+      {(subView === "register" ||
+        subView === "po" ||
+        subView === "credit_note" ||
+        subView === "debit_note") && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3 no-print">
             <Input
@@ -2778,7 +2950,11 @@ export const TradeModule: React.FC<{
                           <td className="p-2.5 text-muted-foreground">
                             {v.details["supplierInvNo"]
                               ? `Sup Inv: ${String(v.details["supplierInvNo"])}`
-                              : String(v.details["godown"] || "Main Godown")}
+                              : v.details["refBillNo"]
+                                ? `Ref: ${String(v.details["refBillNo"])}${v.details["noteReason"] ? ` (${String(v.details["noteReason"])})` : ""}`
+                                : v.details["noteReason"]
+                                  ? String(v.details["noteReason"])
+                                  : "—"}
                           </td>
                           <td className="p-2.5 text-right font-mono tabular-nums">
                             {formatINR(Number(v.details["taxableValue"] ?? v.grandTotal))}
@@ -2819,6 +2995,29 @@ export const TradeModule: React.FC<{
                                   Convert to Bill
                                 </Button>
                               )}
+                              {(v.voucherType === "purchase" || v.voucherType === "sales") &&
+                                v.status !== "cancelled" && (
+                                  <>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-7 px-1.5 text-[10px]"
+                                      title="Create Credit Note against this bill"
+                                      onClick={() => openNoteFromVoucher(v, "credit_note")}
+                                    >
+                                      CN
+                                    </Button>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-7 px-1.5 text-[10px]"
+                                      title="Create Debit Note against this bill"
+                                      onClick={() => openNoteFromVoucher(v, "debit_note")}
+                                    >
+                                      DN
+                                    </Button>
+                                  </>
+                                )}
                               <Button
                                 variant="ghost"
                                 size="icon"
@@ -3492,7 +3691,6 @@ export const TradeModule: React.FC<{
                     </div>
                   </div>
                   <div className="text-right">
-                    <div>Godown: {String(printVoucher.details["godown"] || "Main Godown")}</div>
                     {printVoucher.details["salesperson"] ? (
                       <div>Agent: {String(printVoucher.details["salesperson"])}</div>
                     ) : null}
@@ -3750,13 +3948,49 @@ export const TradeModule: React.FC<{
                   </div>
                 </div>
 
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/30 p-2 rounded border">
+                  <div className="flex items-center gap-2">
+                    <Label className="text-xs font-semibold">Uniform Rate (All Items):</Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      placeholder="Enter single rate"
+                      className="h-7 text-xs w-28 font-mono bg-background"
+                      onChange={(e) => {
+                        const r = Number(e.target.value);
+                        if (Number.isFinite(r)) {
+                          setPurchaseScanDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  items: prev.items.map((row) => ({ ...row, rate: r })),
+                                }
+                              : prev,
+                          );
+                        }
+                      }}
+                    />
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Category: <strong className="uppercase">{purchaseScanDraft.docCategory}</strong>
+                  </div>
+                </div>
+
                 <div className="rounded border overflow-x-auto">
                   <table className="w-full text-[11px]">
                     <thead className="bg-muted/40 border-b text-muted-foreground">
                       <tr>
                         <th className="p-2 text-left">Item / Quality</th>
-                        <th className="p-2 text-left">Beam No</th>
-                        <th className="p-2 text-right">Beam Meter</th>
+                        <th className="p-2 text-left">
+                          {purchaseScanDraft.docCategory === "yarn_carton"
+                            ? "Carton No"
+                            : "Beam No"}
+                        </th>
+                        <th className="p-2 text-right">
+                          {purchaseScanDraft.docCategory === "yarn_carton"
+                            ? "Cheese (Pcs)"
+                            : "Beam Meter"}
+                        </th>
                         <th className="p-2 text-right">Net Wt (Kg)</th>
                         <th className="p-2 text-right">Rate</th>
                       </tr>
@@ -3784,27 +4018,11 @@ export const TradeModule: React.FC<{
                           </td>
                           <td className="p-1.5">
                             <Input
-                              value={it.beamNo}
-                              onChange={(e) =>
-                                setPurchaseScanDraft((prev) =>
-                                  prev
-                                    ? {
-                                        ...prev,
-                                        items: prev.items.map((row, i) =>
-                                          i === idx ? { ...row, beamNo: e.target.value } : row,
-                                        ),
-                                      }
-                                    : prev,
-                                )
+                              value={
+                                purchaseScanDraft.docCategory === "yarn_carton"
+                                  ? it.cartonNo || ""
+                                  : it.beamNo || ""
                               }
-                              className="h-7 text-[11px] font-mono w-24"
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <Input
-                              type="number"
-                              step="0.01"
-                              value={it.beamMeter}
                               onChange={(e) =>
                                 setPurchaseScanDraft((prev) =>
                                   prev
@@ -3812,7 +4030,37 @@ export const TradeModule: React.FC<{
                                         ...prev,
                                         items: prev.items.map((row, i) =>
                                           i === idx
-                                            ? { ...row, beamMeter: Number(e.target.value) }
+                                            ? prev.docCategory === "yarn_carton"
+                                              ? { ...row, cartonNo: e.target.value }
+                                              : { ...row, beamNo: e.target.value }
+                                            : row,
+                                        ),
+                                      }
+                                    : prev,
+                                )
+                              }
+                              className="h-7 text-[11px] font-mono w-28"
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <Input
+                              type="number"
+                              step="0.01"
+                              value={
+                                purchaseScanDraft.docCategory === "yarn_carton"
+                                  ? it.cheese
+                                  : it.beamMeter
+                              }
+                              onChange={(e) =>
+                                setPurchaseScanDraft((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        items: prev.items.map((row, i) =>
+                                          i === idx
+                                            ? prev.docCategory === "yarn_carton"
+                                              ? { ...row, cheese: Number(e.target.value) }
+                                              : { ...row, beamMeter: Number(e.target.value) }
                                             : row,
                                         ),
                                       }

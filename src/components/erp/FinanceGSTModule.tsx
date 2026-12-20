@@ -13,7 +13,15 @@ import {
 import { toast } from "sonner";
 
 import { todayISO, useERP } from "@/contexts/ERPContext";
-import { formatINR, formatNumber, resolvePartyWhatsAppNumber, round2 } from "@/lib/erp-math";
+import {
+  computeOverdueInterest,
+  DEFAULT_INTEREST_RATE_MONTHLY_PCT,
+  formatINR,
+  formatNumber,
+  resolvePartyWhatsAppNumber,
+  resolveVoucherDueDate,
+  round2,
+} from "@/lib/erp-math";
 import {
   downloadCSV,
   downloadExcel,
@@ -45,6 +53,7 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
     nextVoucherNumber,
     saveVoucher,
     cancelVoucher,
+    updateVoucherInterestStatus,
     saveOperation,
     toggleLedgerReconciled,
   } = useERP();
@@ -66,6 +75,10 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
   const [reference, setReference] = useState("");
   const [remarks, setRemarks] = useState("");
   const [allocations, setAllocations] = useState<Record<string, number>>({});
+  const [interestRatePct, setInterestRatePct] = useState(DEFAULT_INTEREST_RATE_MONTHLY_PCT);
+  const [interestStatus, setInterestStatus] = useState<"pending" | "paid" | "none">("pending");
+  const [interestAmountOverride, setInterestAmountOverride] = useState<number | "">("");
+  const [interestPaidAmount, setInterestPaidAmount] = useState(0);
   const [saving, setSaving] = useState(false);
 
   // Accounts sub-tab state
@@ -108,6 +121,10 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
       setDiscountAmt(0);
       setTdsAmount(0);
       setAllocations({});
+      setInterestRatePct(DEFAULT_INTEREST_RATE_MONTHLY_PCT);
+      setInterestStatus("pending");
+      setInterestAmountOverride("");
+      setInterestPaidAmount(0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
@@ -138,6 +155,44 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
     );
   }, [mode, partyId, vouchers]);
 
+  const selectedParty = useMemo(() => parties.find((p) => p.id === partyId), [parties, partyId]);
+
+  const invoiceInterestInfo = useMemo(() => {
+    const map = new Map<
+      string,
+      { dueDate: string; overdueDays: number; interestAmount: number; principalBasis: number }
+    >();
+    let totalAutoInterest = 0;
+    let maxOverdueDays = 0;
+
+    for (const inv of openInvoicesForParty) {
+      const dueDate = resolveVoucherDueDate(inv, selectedParty);
+      const alloc = Number(allocations[inv.id] ?? 0);
+      const principalBasis = alloc > 0 ? alloc : inv.balanceAmount;
+      const calc = computeOverdueInterest({
+        principal: principalBasis,
+        dueDate,
+        asOfDate: voucherDate,
+        monthlyRatePct: interestRatePct,
+      });
+      map.set(inv.id, {
+        dueDate,
+        overdueDays: calc.overdueDays,
+        interestAmount: calc.interestAmount,
+        principalBasis,
+      });
+      totalAutoInterest = round2(totalAutoInterest + calc.interestAmount);
+      if (calc.overdueDays > maxOverdueDays) maxOverdueDays = calc.overdueDays;
+    }
+
+    return { map, totalAutoInterest, maxOverdueDays };
+  }, [allocations, interestRatePct, openInvoicesForParty, selectedParty, voucherDate]);
+
+  const effectiveInterestAmt =
+    interestAmountOverride !== ""
+      ? Math.max(0, round2(Number(interestAmountOverride)))
+      : invoiceInterestInfo.totalAutoInterest;
+
   const autoAllocateBills = (totalAmt: number) => {
     let rem = round2(totalAmt + discountAmt + tdsAmount);
     const next: Record<string, number> = {};
@@ -163,9 +218,42 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
     }
 
     const totalSettlement = round2(amount + discountAmt + tdsAmount);
-    const adjustedInvoices = Object.entries(allocations)
-      .filter(([, amt]) => amt > 0)
-      .map(([voucherId, amt]) => ({ voucherId, amount: round2(amt) }));
+    const hasInterest = effectiveInterestAmt > 0 || invoiceInterestInfo.maxOverdueDays > 0;
+    const finalInterestStatus: "pending" | "paid" | "none" =
+      interestStatus === "none" ? "none" : hasInterest ? interestStatus : "none";
+    const finalInterestPaid =
+      finalInterestStatus === "paid"
+        ? round2(interestPaidAmount > 0 ? interestPaidAmount : effectiveInterestAmt)
+        : 0;
+
+    const allocEntries = Object.entries(allocations).filter(([, amt]) => amt > 0);
+    const adjustedInvoices = allocEntries.map(([voucherId, amt], idx) => {
+      const info = invoiceInterestInfo.map.get(voucherId);
+      const invIntAmt =
+        invoiceInterestInfo.totalAutoInterest > 0 && info
+          ? round2(
+              (info.interestAmount / invoiceInterestInfo.totalAutoInterest) * effectiveInterestAmt,
+            )
+          : idx === 0
+            ? effectiveInterestAmt
+            : 0;
+      const invIntPaid =
+        finalInterestStatus === "paid" && effectiveInterestAmt > 0
+          ? round2((invIntAmt / effectiveInterestAmt) * finalInterestPaid)
+          : 0;
+      return {
+        voucherId,
+        amount: round2(amt),
+        ...(finalInterestStatus !== "none" || info?.overdueDays
+          ? {
+              interestStatus: finalInterestStatus,
+              interestAmount: invIntAmt,
+              interestPaidAmount: invIntPaid,
+              overdueDays: info?.overdueDays ?? 0,
+            }
+          : {}),
+      };
+    });
 
     setSaving(true);
     try {
@@ -192,6 +280,13 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
             : { discountReceived: discountAmt }),
           tdsAmount,
           adjustedCount: adjustedInvoices.length,
+          adjustedInvoiceIds: adjustedInvoices.map((a) => a.voucherId),
+          interestStatus: finalInterestStatus,
+          interestPaid: finalInterestStatus === "paid",
+          interestRatePctPerMonth: interestRatePct,
+          interestAmount: effectiveInterestAmt,
+          interestPaidAmount: finalInterestPaid,
+          overdueDays: invoiceInterestInfo.maxOverdueDays,
         },
       });
       toast.success(`${mode === "receipt" ? "Receipt" : "Payment"} posted & ledger updated`);
@@ -201,6 +296,10 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
       setDiscountAmt(0);
       setTdsAmount(0);
       setAllocations({});
+      setInterestRatePct(DEFAULT_INTEREST_RATE_MONTHLY_PCT);
+      setInterestStatus("pending");
+      setInterestAmountOverride("");
+      setInterestPaidAmount(0);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to post");
     } finally {
@@ -552,7 +651,17 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
                 downloadExcel(
                   `${mode}_register`,
                   mode,
-                  ["Date", "Voucher", "Party", "Mode", "Ref/UTR", "Amount", "Status"],
+                  [
+                    "Date",
+                    "Voucher",
+                    "Party",
+                    "Mode",
+                    "Ref/UTR",
+                    "Amount",
+                    "Interest",
+                    "Interest Status",
+                    "Status",
+                  ],
                   rpVouchers.map((v) => [
                     v.voucherDate,
                     v.voucherNumber,
@@ -560,6 +669,8 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
                     String(v.details["instrumentMode"] || ""),
                     String(v.details["utrChequeNo"] || ""),
                     v.grandTotal,
+                    Number(v.details["interestAmount"] ?? 0),
+                    String(v.details["interestStatus"] || "none").toUpperCase(),
                     v.status,
                   ]),
                 )
@@ -576,7 +687,17 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
                   title: `${mode.toUpperCase()} REGISTER`,
                   companyName: workspace?.companyName,
                   accentHex: appPrefs.primaryColor,
-                  headers: ["Date", "Voucher", "Party", "Mode", "Ref/UTR", "Amount", "Status"],
+                  headers: [
+                    "Date",
+                    "Voucher",
+                    "Party",
+                    "Mode",
+                    "Ref/UTR",
+                    "Amount",
+                    "Interest",
+                    "Int. Status",
+                    "Status",
+                  ],
                   rows: rpVouchers.map((v) => [
                     v.voucherDate,
                     v.voucherNumber,
@@ -584,6 +705,8 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
                     String(v.details["instrumentMode"] || ""),
                     String(v.details["utrChequeNo"] || ""),
                     v.grandTotal,
+                    Number(v.details["interestAmount"] ?? 0),
+                    String(v.details["interestStatus"] || "none").toUpperCase(),
                     v.status,
                   ]),
                   filename: `${mode}_register_${todayISO()}`,
@@ -755,49 +878,156 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
                 <table className="w-full text-xs">
                   <thead className="bg-muted/40 border-b">
                     <tr>
-                      <th className="p-2 text-left">Date</th>
+                      <th className="p-2 text-left">Bill Date</th>
+                      <th className="p-2 text-left">Due Date</th>
                       <th className="p-2 text-left">Bill No</th>
                       <th className="p-2 text-right">Bill Total</th>
                       <th className="p-2 text-right">Balance Due</th>
+                      <th className="p-2 text-right">Overdue Days</th>
+                      <th className="p-2 text-right">Interest ({interestRatePct}%/mo)</th>
                       <th className="p-2 text-right w-40">Adjust Now</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
                     {openInvoicesForParty.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="p-4 text-center text-muted-foreground">
+                        <td colSpan={8} className="p-4 text-center text-muted-foreground">
                           No pending bills for selected party (will post as Advance / On-Account).
                         </td>
                       </tr>
                     ) : (
-                      openInvoicesForParty.map((inv) => (
-                        <tr key={inv.id}>
-                          <td className="p-2 font-mono">{inv.voucherDate}</td>
-                          <td className="p-2 font-mono">{inv.voucherNumber}</td>
-                          <td className="p-2 text-right font-mono">{formatINR(inv.grandTotal)}</td>
-                          <td className="p-2 text-right font-mono">
-                            {formatINR(inv.balanceAmount)}
-                          </td>
-                          <td className="p-2">
-                            <Input
-                              type="number"
-                              step="0.01"
-                              max={inv.balanceAmount}
-                              value={allocations[inv.id] ?? 0}
-                              onChange={(e) =>
-                                setAllocations((p) => ({
-                                  ...p,
-                                  [inv.id]: Math.min(inv.balanceAmount, Number(e.target.value)),
-                                }))
-                              }
-                              className="h-7 text-right font-mono text-xs"
-                            />
-                          </td>
-                        </tr>
-                      ))
+                      openInvoicesForParty.map((inv) => {
+                        const info = invoiceInterestInfo.map.get(inv.id);
+                        return (
+                          <tr key={inv.id}>
+                            <td className="p-2 font-mono">{inv.voucherDate}</td>
+                            <td className="p-2 font-mono text-muted-foreground">
+                              {info?.dueDate || "—"}
+                            </td>
+                            <td className="p-2 font-mono">{inv.voucherNumber}</td>
+                            <td className="p-2 text-right font-mono">
+                              {formatINR(inv.grandTotal)}
+                            </td>
+                            <td className="p-2 text-right font-mono">
+                              {formatINR(inv.balanceAmount)}
+                            </td>
+                            <td
+                              className={`p-2 text-right font-mono ${
+                                (info?.overdueDays ?? 0) > 0
+                                  ? "font-semibold text-amber-600 dark:text-amber-400"
+                                  : "text-muted-foreground"
+                              }`}
+                            >
+                              {info?.overdueDays ?? 0}d
+                            </td>
+                            <td className="p-2 text-right font-mono">
+                              {(info?.interestAmount ?? 0) > 0
+                                ? formatINR(info?.interestAmount ?? 0)
+                                : "—"}
+                            </td>
+                            <td className="p-2">
+                              <Input
+                                type="number"
+                                step="0.01"
+                                max={inv.balanceAmount}
+                                value={allocations[inv.id] ?? 0}
+                                onChange={(e) =>
+                                  setAllocations((p) => ({
+                                    ...p,
+                                    [inv.id]: Math.min(inv.balanceAmount, Number(e.target.value)),
+                                  }))
+                                }
+                                className="h-7 text-right font-mono text-xs"
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
+              </div>
+            </div>
+
+            {/* Overdue Interest Tracking */}
+            <div className="rounded-lg border bg-muted/20 p-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-semibold">
+                  Interest Tracking ({interestRatePct}% / Month after Due Days)
+                </h3>
+                <span className="text-[11px] font-mono text-muted-foreground">
+                  Auto-calculated overdue interest:{" "}
+                  {formatINR(invoiceInterestInfo.totalAutoInterest)}
+                  {invoiceInterestInfo.maxOverdueDays > 0
+                    ? ` (max ${invoiceInterestInfo.maxOverdueDays} overdue days)`
+                    : " (no overdue days)"}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div>
+                  <Label className="text-xs">Monthly Rate (%)</Label>
+                  <Input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    value={interestRatePct}
+                    onChange={(e) => setInterestRatePct(Math.max(0, Number(e.target.value)))}
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">Interest Amount (Auto / Custom)</Label>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={
+                      interestAmountOverride === ""
+                        ? invoiceInterestInfo.totalAutoInterest
+                        : interestAmountOverride
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setInterestAmountOverride(val === "" ? "" : Math.max(0, Number(val)));
+                    }}
+                    className="h-8 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">Interest Status</Label>
+                  <select
+                    value={interestStatus}
+                    onChange={(e) => {
+                      const next = e.target.value as "pending" | "paid" | "none";
+                      setInterestStatus(next);
+                      if (next === "paid" && interestPaidAmount <= 0) {
+                        setInterestPaidAmount(effectiveInterestAmt);
+                      } else if (next !== "paid") {
+                        setInterestPaidAmount(0);
+                      }
+                    }}
+                    className="h-8 w-full rounded border bg-background px-2 text-xs"
+                  >
+                    <option value="pending">Pending (Not Paid)</option>
+                    <option value="paid">{mode === "receipt" ? "Received / Paid" : "Paid"}</option>
+                    <option value="none">Not Applicable (No Interest)</option>
+                  </select>
+                </div>
+                {interestStatus === "paid" && (
+                  <div>
+                    <Label className="text-xs">
+                      Interest {mode === "receipt" ? "Received" : "Paid"} Amount
+                    </Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={interestPaidAmount}
+                      onChange={(e) => setInterestPaidAmount(Math.max(0, Number(e.target.value)))}
+                      className="h-8 text-xs font-mono"
+                    />
+                  </div>
+                )}
               </div>
             </div>
 
@@ -827,6 +1057,7 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
                   <th className="p-2.5 text-left">UTR / Cheque</th>
                   <th className="p-2.5 text-right">TDS / Disc</th>
                   <th className="p-2.5 text-right">Total Settled</th>
+                  <th className="p-2.5 text-left">Interest</th>
                   <th className="p-2.5 text-left">Status</th>
                   <th className="p-2.5 text-right no-print">Action</th>
                 </tr>
@@ -834,96 +1065,137 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
               <tbody className="divide-y">
                 {rpVouchers.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="p-8 text-center text-muted-foreground">
+                    <td colSpan={10} className="p-8 text-center text-muted-foreground">
                       No {mode} entries recorded yet.
                     </td>
                   </tr>
                 ) : (
-                  rpVouchers.map((v) => (
-                    <tr key={v.id}>
-                      <td className="p-2.5 font-mono">{v.voucherDate}</td>
-                      <td className="p-2.5 font-mono font-medium">{v.voucherNumber}</td>
-                      <td className="p-2.5 font-medium">{v.partyName}</td>
-                      <td className="p-2.5">
-                        {String(v.details["instrumentMode"] || "")} ·{" "}
-                        {String(v.details["accountName"] || "")}
-                      </td>
-                      <td className="p-2.5 font-mono">{String(v.details["utrChequeNo"] || "—")}</td>
-                      <td className="p-2.5 text-right font-mono">
-                        {formatINR(
-                          Number(v.details["tdsAmount"] ?? 0) +
-                            Number(
-                              v.details["discountAllowed"] ?? v.details["discountReceived"] ?? 0,
-                            ),
-                        )}
-                      </td>
-                      <td className="p-2.5 text-right font-mono font-semibold">
-                        {formatINR(v.grandTotal)}
-                      </td>
-                      <td className="p-2.5 capitalize">{v.status}</td>
-                      <td className="p-2.5 text-right no-print whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7"
-                            title="Download Receipt/Payment PDF"
-                            onClick={() => {
-                              const partyRec = masters.find(
-                                (m) => m.masterType === "party" && m.id === v.partyId,
-                              );
-                              const pdf = buildVoucherPdfFile(v, workspace, appPrefs, partyRec);
-                              downloadPdfFile(pdf);
-                              toast.success(`Downloaded ${pdf.name}`);
-                            }}
-                          >
-                            <FileDown className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7 text-emerald-600"
-                            title={`Send PDF on WhatsApp (${
-                              resolvePartyWhatsAppNumber(masters, v.partyId, v.partyName).display ||
-                              "No Phone"
-                            })`}
-                            onClick={() => {
-                              const partyRec = masters.find(
-                                (m) => m.masterType === "party" && m.id === v.partyId,
-                              );
-                              const pdf = buildVoucherPdfFile(v, workspace, appPrefs, partyRec);
-                              const wa = resolvePartyWhatsAppNumber(
-                                masters,
-                                v.partyId,
-                                v.partyName,
-                              );
-                              void sendPdfViaWhatsApp({ pdfFile: pdf, waDigits: wa.waDigits })
-                                .then((res) => {
-                                  toast.success(
-                                    res.method === "native_share"
-                                      ? `Sharing ${pdf.name}`
-                                      : `PDF downloaded! Opening WhatsApp ${wa.display || ""} — attach ${pdf.name}`,
-                                  );
-                                })
-                                .catch(() => {});
-                            }}
-                          >
-                            <MessageSquare className="h-3.5 w-3.5" />
-                          </Button>
-                          {v.status !== "cancelled" && (
+                  rpVouchers.map((v) => {
+                    const intAmt = round2(Number(v.details["interestAmount"] ?? 0));
+                    const intStatus = String(v.details["interestStatus"] || "none") as
+                      "paid" | "pending" | "none";
+                    return (
+                      <tr key={v.id}>
+                        <td className="p-2.5 font-mono">{v.voucherDate}</td>
+                        <td className="p-2.5 font-mono font-medium">{v.voucherNumber}</td>
+                        <td className="p-2.5 font-medium">{v.partyName}</td>
+                        <td className="p-2.5">
+                          {String(v.details["instrumentMode"] || "")} ·{" "}
+                          {String(v.details["accountName"] || "")}
+                        </td>
+                        <td className="p-2.5 font-mono">
+                          {String(v.details["utrChequeNo"] || "—")}
+                        </td>
+                        <td className="p-2.5 text-right font-mono">
+                          {formatINR(
+                            Number(v.details["tdsAmount"] ?? 0) +
+                              Number(
+                                v.details["discountAllowed"] ?? v.details["discountReceived"] ?? 0,
+                              ),
+                          )}
+                        </td>
+                        <td className="p-2.5 text-right font-mono font-semibold">
+                          {formatINR(v.grandTotal)}
+                        </td>
+                        <td className="p-2.5 whitespace-nowrap">
+                          {intStatus === "paid" ? (
+                            <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                              {formatINR(Number(v.details["interestPaidAmount"] ?? intAmt))} · Paid
+                            </span>
+                          ) : intStatus === "pending" || intAmt > 0 ? (
+                            <span className="font-medium text-amber-600 dark:text-amber-400">
+                              {formatINR(intAmt)} · Pending
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                        <td className="p-2.5 capitalize">{v.status}</td>
+                        <td className="p-2.5 text-right no-print whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            {v.status !== "cancelled" &&
+                              (intStatus === "paid" || intStatus === "pending" || intAmt > 0) && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 px-2 text-[11px]"
+                                  onClick={() => {
+                                    const nextStatus = intStatus === "paid" ? "pending" : "paid";
+                                    void updateVoucherInterestStatus(
+                                      v.id,
+                                      nextStatus,
+                                      nextStatus === "paid" ? intAmt : 0,
+                                    );
+                                    toast.success(
+                                      `${v.voucherNumber} interest marked ${nextStatus.toUpperCase()}`,
+                                    );
+                                  }}
+                                >
+                                  {intStatus === "paid" ? "Mark Pending" : "Mark Paid"}
+                                </Button>
+                              )}
                             <Button
                               variant="ghost"
                               size="icon"
-                              className="h-7 w-7 text-destructive"
-                              onClick={() => void cancelVoucher(v)}
+                              className="h-7 w-7"
+                              title="Download Receipt/Payment PDF"
+                              onClick={() => {
+                                const partyRec = masters.find(
+                                  (m) => m.masterType === "party" && m.id === v.partyId,
+                                );
+                                const pdf = buildVoucherPdfFile(v, workspace, appPrefs, partyRec);
+                                downloadPdfFile(pdf);
+                                toast.success(`Downloaded ${pdf.name}`);
+                              }}
                             >
-                              <XCircle className="h-3.5 w-3.5" />
+                              <FileDown className="h-3.5 w-3.5" />
                             </Button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-emerald-600"
+                              title={`Send PDF on WhatsApp (${
+                                resolvePartyWhatsAppNumber(masters, v.partyId, v.partyName)
+                                  .display || "No Phone"
+                              })`}
+                              onClick={() => {
+                                const partyRec = masters.find(
+                                  (m) => m.masterType === "party" && m.id === v.partyId,
+                                );
+                                const pdf = buildVoucherPdfFile(v, workspace, appPrefs, partyRec);
+                                const wa = resolvePartyWhatsAppNumber(
+                                  masters,
+                                  v.partyId,
+                                  v.partyName,
+                                );
+                                void sendPdfViaWhatsApp({ pdfFile: pdf, waDigits: wa.waDigits })
+                                  .then((res) => {
+                                    toast.success(
+                                      res.method === "native_share"
+                                        ? `Sharing ${pdf.name}`
+                                        : `PDF downloaded! Opening WhatsApp ${wa.display || ""} — attach ${pdf.name}`,
+                                    );
+                                  })
+                                  .catch(() => {});
+                              }}
+                            >
+                              <MessageSquare className="h-3.5 w-3.5" />
+                            </Button>
+                            {v.status !== "cancelled" && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-destructive"
+                                onClick={() => void cancelVoucher(v)}
+                              >
+                                <XCircle className="h-3.5 w-3.5" />
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

@@ -7,39 +7,15 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { onAuthStateChanged, type User } from "firebase/auth";
-import {
-  collection,
-  doc,
-  getDoc,
-  limit,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  writeBatch,
-  type Unsubscribe,
-} from "firebase/firestore";
 import { toast } from "sonner";
 
-import {
-  getFirebaseAuth,
-  getFirebaseDb,
-  handleFirestoreError,
-  logOut,
-  OperationType,
-  signInWithGoogle,
-  testFirestoreConnection,
-} from "@/lib/firebase";
 import {
   buildDoubleEntryPostings,
   buildStockLedgerMovements,
   calculateTakaAverageWet,
   computeBeamMeterAfterTakaChange,
   DEFAULT_APP_PREFERENCES,
-  findPartyByGSTIN,
   mergeAppPreferences,
-  normalizeGSTIN,
   round2,
 } from "@/lib/erp-math";
 import { SAMPLE_MASTERS } from "@/lib/sample-seed";
@@ -49,9 +25,7 @@ import type {
   ChallanMeterEntry,
   LedgerEntry,
   MasterRecord,
-  MasterType,
   OperationRecord,
-  OperationTypeKind,
   StaffMember,
   StockLedgerEntry,
   TakaRecord,
@@ -59,6 +33,10 @@ import type {
   VoucherRecord,
   Workspace,
 } from "@/types/erp";
+
+const STORAGE_KEY = "loomledger_local_db_v1";
+const LOCAL_WORKSPACE_ID = "ws_local_main";
+const LOCAL_OWNER_ID = "local_owner";
 
 export function makeSafeId(prefix: string): string {
   const cleanPrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 24);
@@ -76,6 +54,91 @@ export function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+interface LocalDBState {
+  workspace: Workspace;
+  staff: StaffMember[];
+  masters: MasterRecord[];
+  vouchers: VoucherRecord[];
+  beams: BeamRecord[];
+  takas: TakaRecord[];
+  stockLedger: StockLedgerEntry[];
+  ledgerEntries: LedgerEntry[];
+  operations: OperationRecord[];
+}
+
+function createDefaultWorkspace(): Workspace {
+  const nowIso = new Date().toISOString();
+  return {
+    id: LOCAL_WORKSPACE_ID,
+    ownerId: LOCAL_OWNER_ID,
+    companyName: "LoomLedger Textile Mills",
+    gstin: "",
+    state: "Gujarat",
+    stateCode: "24",
+    address: "",
+    phone: "",
+    email: "",
+    financialYear: "2026-2027",
+    takaAvgWeightBasis: "net",
+    stockValuationMethod: "WEIGHTED_AVERAGE",
+    allowNegativeStock: false,
+    bankName: "",
+    bankAccountNo: "",
+    bankIfsc: "",
+    invoiceTerms:
+      "Subject to local jurisdiction. Interest @1.5% per month (18% p.a.) after due date.",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+function createInitialLocalState(): LocalDBState {
+  return {
+    workspace: createDefaultWorkspace(),
+    staff: [],
+    masters: [],
+    vouchers: [],
+    beams: [],
+    takas: [],
+    stockLedger: [],
+    ledgerEntries: [],
+    operations: [],
+  };
+}
+
+function loadLocalState(): LocalDBState {
+  if (typeof window === "undefined") return createInitialLocalState();
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return createInitialLocalState();
+    const parsed = JSON.parse(raw) as Partial<LocalDBState>;
+    return {
+      workspace: parsed.workspace
+        ? { ...createDefaultWorkspace(), ...parsed.workspace }
+        : createDefaultWorkspace(),
+      staff: Array.isArray(parsed.staff) ? parsed.staff : [],
+      masters: Array.isArray(parsed.masters) ? parsed.masters : [],
+      vouchers: Array.isArray(parsed.vouchers) ? parsed.vouchers : [],
+      beams: Array.isArray(parsed.beams) ? parsed.beams : [],
+      takas: Array.isArray(parsed.takas) ? parsed.takas : [],
+      stockLedger: Array.isArray(parsed.stockLedger) ? parsed.stockLedger : [],
+      ledgerEntries: Array.isArray(parsed.ledgerEntries) ? parsed.ledgerEntries : [],
+      operations: Array.isArray(parsed.operations) ? parsed.operations : [],
+    };
+  } catch {
+    return createInitialLocalState();
+  }
+}
+
+function persistLocalState(state: LocalDBState): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (err) {
+    console.warn("Unable to persist workspace data to localStorage:", err);
+  }
+}
+
 interface SaveVoucherInput {
   id?: string;
   voucherType: VoucherRecord["voucherType"];
@@ -89,14 +152,19 @@ interface SaveVoucherInput {
   balanceAmount: number;
   details: Record<string, unknown>;
   items?: VoucherLineItem[];
-  adjustedInvoices?: Array<{ voucherId: string; amount: number }>;
+  adjustedInvoices?: Array<{
+    voucherId: string;
+    amount: number;
+    interestStatus?: "paid" | "pending" | "none";
+    interestAmount?: number;
+    interestPaidAmount?: number;
+    overdueDays?: number;
+  }>;
   fromChallanId?: string;
   fromPoId?: string;
 }
 
 interface ERPContextValue {
-  authReady: boolean;
-  user: User | null;
   workspace: Workspace | null;
   loading: boolean;
   staff: StaffMember[];
@@ -109,8 +177,6 @@ interface ERPContextValue {
   operations: OperationRecord[];
   itemStockMap: Map<string, number>;
   appPrefs: AppPreferences;
-  loginWithGoogle: () => Promise<void>;
-  logoutUser: () => Promise<void>;
   nextVoucherNumber: (prefix: string, voucherType?: string) => string;
   saveMaster: (
     data: Omit<MasterRecord, "id" | "workspaceId" | "ownerId" | "createdAt" | "updatedAt"> & {
@@ -120,6 +186,11 @@ interface ERPContextValue {
   deleteMaster: (id: string) => Promise<void>;
   saveVoucher: (input: SaveVoucherInput) => Promise<string>;
   cancelVoucher: (voucher: VoucherRecord) => Promise<void>;
+  updateVoucherInterestStatus: (
+    voucherId: string,
+    status: "paid" | "pending" | "none",
+    interestPaidAmount?: number,
+  ) => Promise<void>;
   saveBeam: (
     data: Omit<BeamRecord, "id" | "workspaceId" | "ownerId" | "createdAt" | "updatedAt"> & {
       id?: string;
@@ -166,7 +237,7 @@ export function useERP(): ERPContextValue {
   return ctx;
 }
 
-function sanitizeDetails(obj: Record<string, unknown>, maxKeys = 48): Record<string, unknown> {
+function sanitizeDetails(obj: Record<string, unknown>, maxKeys = 60): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const entries = Object.entries(obj).slice(0, maxKeys);
   for (const [k, v] of entries) {
@@ -175,198 +246,56 @@ function sanitizeDetails(obj: Record<string, unknown>, maxKeys = 48): Record<str
   return out;
 }
 
+function makeAuditOp(action: string, summary: string, workspaceId: string): OperationRecord {
+  const nowIso = new Date().toISOString();
+  return {
+    id: makeSafeId("aud"),
+    workspaceId,
+    ownerId: LOCAL_OWNER_ID,
+    opType: "audit_log",
+    refNumber: action.slice(0, 64),
+    opDate: todayISO(),
+    status: "Logged",
+    details: { summary: summary.slice(0, 240) },
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
 export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [state, setState] = useState<LocalDBState>(() => createInitialLocalState());
   const [loading, setLoading] = useState(true);
-
-  const [staff, setStaff] = useState<StaffMember[]>([]);
-  const [masters, setMasters] = useState<MasterRecord[]>([]);
-  const [vouchers, setVouchers] = useState<VoucherRecord[]>([]);
-  const [beams, setBeams] = useState<BeamRecord[]>([]);
-  const [takas, setTakas] = useState<TakaRecord[]>([]);
-  const [stockLedger, setStockLedger] = useState<StockLedgerEntry[]>([]);
-  const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
-  const [operations, setOperations] = useState<OperationRecord[]>([]);
-
-  const bootstrappedUidRef = useRef<string | null>(null);
-  const loadedWorkspaceOwnerRef = useRef<string | null>(null);
-  const userRef = useRef<User | null>(null);
+  const hydratedRef = useRef(false);
 
   useEffect(() => {
-    void testFirestoreConnection();
-    const unsub = onAuthStateChanged(getFirebaseAuth(), (u) => {
-      userRef.current = u;
-      setUser((prev) => {
-        if (
-          prev?.uid === u?.uid &&
-          prev?.email === u?.email &&
-          prev?.displayName === u?.displayName
-        ) {
-          return prev;
-        }
-        return u;
-      });
-      setAuthReady(true);
-      if (!u) {
-        bootstrappedUidRef.current = null;
-        loadedWorkspaceOwnerRef.current = null;
-        setWorkspace(null);
-        setLoading(false);
-      }
-    });
-    return unsub;
+    const loaded = loadLocalState();
+    setState(loaded);
+    hydratedRef.current = true;
+    setLoading(false);
   }, []);
 
-  const uid = user?.uid ?? "";
-
-  // Bootstrap user profile & workspace once per authenticated user UID (never refresh mid-session)
-  useEffect(() => {
-    if (!authReady || !uid) return;
-    if (bootstrappedUidRef.current === uid) return;
-
-    const currentUser = userRef.current;
-    if (!currentUser) return;
-
-    bootstrappedUidRef.current = uid;
-    let cancelled = false;
-
-    const bootstrap = async () => {
-      if (!loadedWorkspaceOwnerRef.current) {
-        setLoading(true);
+  const commit = useCallback((updater: (prev: LocalDBState) => LocalDBState) => {
+    setState((prev) => {
+      const next = updater(prev);
+      if (hydratedRef.current) {
+        persistLocalState(next);
       }
-      const db = getFirebaseDb();
-      const safeUid = uid.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
-      const defaultWsId = `ws_${safeUid}`.slice(0, 128);
-      const userRefDoc = doc(db, "users", safeUid);
+      return next;
+    });
+  }, []);
 
-      let currentOp = OperationType.GET;
-      let currentPath = `users/${safeUid}`;
-      try {
-        const userSnap = await getDoc(userRefDoc);
-        let wsId = defaultWsId;
-
-        if (!userSnap.exists()) {
-          currentOp = OperationType.CREATE;
-          await setDoc(userRefDoc, {
-            uid: safeUid,
-            email: currentUser.email ?? `${safeUid}@loomledger.local`,
-            displayName: (currentUser.displayName || currentUser.email || "Mill Owner").slice(
-              0,
-              120,
-            ),
-            defaultWorkspaceId: defaultWsId,
-            role: "owner",
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          const data = userSnap.data();
-          if (typeof data["defaultWorkspaceId"] === "string" && data["defaultWorkspaceId"]) {
-            wsId = data["defaultWorkspaceId"];
-          }
-        }
-
-        const wsRef = doc(db, "workspaces", wsId);
-        currentOp = OperationType.GET;
-        currentPath = `workspaces/${wsId}`;
-        const wsSnap = await getDoc(wsRef);
-        if (!wsSnap.exists()) {
-          currentOp = OperationType.CREATE;
-          await setDoc(wsRef, {
-            id: wsId,
-            ownerId: safeUid,
-            companyName: `${currentUser.displayName ? `${currentUser.displayName}'s ` : ""}Textile Mills`,
-            gstin: "",
-            state: "Gujarat",
-            stateCode: "24",
-            address: "",
-            phone: "",
-            email: currentUser.email ?? "",
-            financialYear: "2026-2027",
-            takaAvgWeightBasis: "net",
-            stockValuationMethod: "WEIGHTED_AVERAGE",
-            allowNegativeStock: false,
-            bankName: "",
-            bankAccountNo: "",
-            bankIfsc: "",
-            invoiceTerms: "Subject to local jurisdiction. Interest @18% p.a. after due date.",
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        currentOp = OperationType.GET;
-        const finalWsSnap = await getDoc(wsRef);
-        if (!cancelled && finalWsSnap.exists()) {
-          loadedWorkspaceOwnerRef.current = safeUid;
-          setWorkspace(finalWsSnap.data() as Workspace);
-        }
-      } catch (err) {
-        bootstrappedUidRef.current = null;
-        handleFirestoreError(err, currentOp, currentPath);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-
-    void bootstrap();
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, uid]);
-
-  // Real-time Firestore subscriptions gated on authReady && uid && workspaceId
-  const workspaceId = workspace?.id ?? "";
-
-  useEffect(() => {
-    if (!authReady || !uid || !workspaceId) return;
-    const db = getFirebaseDb();
-    const unsubs: Unsubscribe[] = [];
-
-    const subscribeCol = <T,>(
-      colName: string,
-      setter: React.Dispatch<React.SetStateAction<T[]>>,
-    ) => {
-      const path = `workspaces/${workspaceId}/${colName}`;
-      const q = query(collection(db, path), limit(500));
-      const u = onSnapshot(
-        q,
-        (snap) => {
-          setter(snap.docs.map((d) => d.data() as T));
-        },
-        (err) => {
-          handleFirestoreError(err, OperationType.LIST, path);
-        },
-      );
-      unsubs.push(u);
-    };
-
-    const wsPath = `workspaces/${workspaceId}`;
-    unsubs.push(
-      onSnapshot(
-        doc(db, wsPath),
-        (snap) => {
-          if (snap.exists()) setWorkspace(snap.data() as Workspace);
-        },
-        (err) => handleFirestoreError(err, OperationType.GET, wsPath),
-      ),
-    );
-
-    subscribeCol<StaffMember>("staff", setStaff);
-    subscribeCol<MasterRecord>("masters", setMasters);
-    subscribeCol<VoucherRecord>("vouchers", setVouchers);
-    subscribeCol<BeamRecord>("beams", setBeams);
-    subscribeCol<TakaRecord>("takas", setTakas);
-    subscribeCol<StockLedgerEntry>("stock_ledger", setStockLedger);
-    subscribeCol<LedgerEntry>("ledger_entries", setLedgerEntries);
-    subscribeCol<OperationRecord>("operations", setOperations);
-
-    return () => {
-      unsubs.forEach((u) => u());
-    };
-  }, [authReady, uid, workspaceId]);
+  const {
+    workspace,
+    staff,
+    masters,
+    vouchers,
+    beams,
+    takas,
+    stockLedger,
+    ledgerEntries,
+    operations,
+  } = state;
+  const workspaceId = workspace.id || LOCAL_WORKSPACE_ID;
 
   const itemStockMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -385,7 +314,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const appPrefs = useMemo<AppPreferences>(() => {
     const cfg = masters.find((m) => m.id === "app_config_master");
-    return mergeAppPreferences(cfg?.details ?? null);
+    return cfg ? mergeAppPreferences(cfg.details ?? null) : DEFAULT_APP_PREFERENCES;
   }, [masters]);
 
   useEffect(() => {
@@ -404,14 +333,6 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     root.dataset["compact"] = appPrefs.compactMode ? "true" : "false";
   }, [appPrefs.primaryColor, appPrefs.compactMode]);
 
-  const loginWithGoogle = useCallback(async () => {
-    await signInWithGoogle();
-  }, []);
-
-  const logoutUser = useCallback(async () => {
-    await logOut();
-  }, []);
-
   const nextVoucherNumber = useCallback(
     (prefix: string, voucherType?: string) => {
       const filtered = voucherType
@@ -423,118 +344,73 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [vouchers],
   );
 
-  const appendAudit = (batch: ReturnType<typeof writeBatch>, action: string, summary: string) => {
-    if (!workspaceId || !uid) return;
-    const db = getFirebaseDb();
-    const auditId = makeSafeId("aud");
-    const ref = doc(db, "workspaces", workspaceId, "operations", auditId);
-    batch.set(ref, {
-      id: auditId,
-      workspaceId,
-      ownerId: uid,
-      opType: "audit_log" as OperationTypeKind,
-      refNumber: action.slice(0, 64),
-      opDate: todayISO(),
-      status: "Recorded",
-      details: {
-        userEmail: user?.email ?? "",
-        summary: summary.slice(0, 240),
-      },
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  };
-
   const saveMaster: ERPContextValue["saveMaster"] = useCallback(
     async (data) => {
-      if (!workspaceId || !uid) throw new Error("Not signed in");
-      const db = getFirebaseDb();
       const id = data.id || makeSafeId(`mst_${data.masterType.slice(0, 4)}`);
+      const existingMaster = masters.find((m) => m.id === id);
 
-      const dup = masters.find(
-        (m) =>
-          m.masterType === data.masterType &&
-          m.code.trim().toLowerCase() === data.code.trim().toLowerCase() &&
-          m.id !== id,
-      );
-      if (dup) {
-        throw new Error(`Duplicate code "${data.code}" already exists in ${data.masterType}.`);
-      }
-
-      if (data.masterType === "party") {
-        const normGstin = normalizeGSTIN(String(data.details?.["gstin"] ?? ""));
-        if (normGstin) {
-          const dupGstin = findPartyByGSTIN(
-            masters.filter((m) => m.id !== id),
-            normGstin,
-          );
-          if (dupGstin) {
-            throw new Error(
-              `Party "${dupGstin.name}" already exists with GSTIN ${normGstin}. Duplicate GSTIN is not allowed.`,
-            );
-          }
+      if (data.masterType === "party" || data.masterType === "item") {
+        const dup = masters.find(
+          (m) =>
+            m.masterType === data.masterType &&
+            m.code.trim().toLowerCase() === data.code.trim().toLowerCase() &&
+            m.id !== id,
+        );
+        if (dup) {
+          throw new Error(`Duplicate code "${data.code}" already exists in ${data.masterType}.`);
         }
       }
 
-      const batch = writeBatch(db);
-      const ref = doc(db, "workspaces", workspaceId, "masters", id);
-      const existingMaster = masters.find((m) => m.id === id);
-
-      const payload: Record<string, unknown> = {
+      const nowIso = new Date().toISOString();
+      const payload: MasterRecord = {
         id,
         workspaceId,
-        ownerId: existingMaster?.ownerId ?? uid,
+        ownerId: existingMaster?.ownerId ?? LOCAL_OWNER_ID,
         masterType: data.masterType,
         code: data.code.trim().slice(0, 64),
         name: data.name.trim().slice(0, 160),
         active: Boolean(data.active),
         ...(data.subType ? { subType: data.subType.slice(0, 64) } : {}),
         details: sanitizeDetails(data.details ?? {}),
-        createdAt: existingMaster?.createdAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        createdAt: existingMaster?.createdAt ?? nowIso,
+        updatedAt: nowIso,
       };
 
-      batch.set(ref, payload);
-      appendAudit(
-        batch,
-        existingMaster ? "MASTER_UPDATE" : "MASTER_CREATE",
-        `${data.masterType}: ${data.name} (${data.code})`,
-      );
-
-      try {
-        await batch.commit();
-        return id;
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          existingMaster ? OperationType.UPDATE : OperationType.CREATE,
-          `workspaces/${workspaceId}/masters/${id}`,
-        );
-      }
+      commit((prev) => ({
+        ...prev,
+        masters: existingMaster
+          ? prev.masters.map((m) => (m.id === id ? payload : m))
+          : [...prev.masters, payload],
+        operations: [
+          makeAuditOp(
+            existingMaster ? "MASTER_UPDATE" : "MASTER_CREATE",
+            `${data.masterType}: ${data.name} (${data.code})`,
+            workspaceId,
+          ),
+          ...prev.operations,
+        ].slice(0, 500),
+      }));
+      return id;
     },
-    [masters, uid, user?.email, workspaceId],
+    [commit, masters, workspaceId],
   );
 
   const deleteMaster = useCallback(
     async (id: string) => {
-      if (!workspaceId) return;
-      const db = getFirebaseDb();
-      const batch = writeBatch(db);
-      batch.delete(doc(db, "workspaces", workspaceId, "masters", id));
-      appendAudit(batch, "MASTER_DELETE", `Deleted master ${id}`);
-      try {
-        await batch.commit();
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `workspaces/${workspaceId}/masters/${id}`);
-      }
+      commit((prev) => ({
+        ...prev,
+        masters: prev.masters.filter((m) => m.id !== id),
+        operations: [
+          makeAuditOp("MASTER_DELETE", `Deleted master ${id}`, workspaceId),
+          ...prev.operations,
+        ].slice(0, 500),
+      }));
     },
-    [uid, user?.email, workspaceId],
+    [commit, workspaceId],
   );
 
   const saveVoucher: ERPContextValue["saveVoucher"] = useCallback(
     async (input) => {
-      if (!workspaceId || !uid || !workspace) throw new Error("Not signed in");
-      const db = getFirebaseDb();
       const id = input.id || makeSafeId(`vch_${input.voucherType.slice(0, 4)}`);
 
       const dup = vouchers.find(
@@ -552,7 +428,6 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const existingV = vouchers.find((v) => v.id === id);
 
-      // Sales Invoice cannot be created directly without a Delivery Challan when enforced
       if (
         appPrefs.requireChallanForSales &&
         !existingV &&
@@ -572,7 +447,6 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? (input.details["items"] as VoucherLineItem[])
           : []);
 
-      // Negative stock check on outward entries
       if (
         !workspace.allowNegativeStock &&
         input.status !== "draft" &&
@@ -596,9 +470,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      const batch = writeBatch(db);
-      const vRef = doc(db, "workspaces", workspaceId, "vouchers", id);
-
+      const nowIso = new Date().toISOString();
       const cleanDetails = sanitizeDetails({
         ...input.details,
         ...(input.fromChallanId ? { fromChallanId: input.fromChallanId } : {}),
@@ -609,7 +481,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const voucherDoc: VoucherRecord = {
         id,
         workspaceId,
-        ownerId: existingV?.ownerId ?? uid,
+        ownerId: existingV?.ownerId ?? LOCAL_OWNER_ID,
         voucherType: input.voucherType,
         voucherNumber: input.voucherNumber.trim().slice(0, 64),
         voucherDate: input.voucherDate,
@@ -620,364 +492,436 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         paidAmount: round2(input.paidAmount),
         balanceAmount: round2(input.balanceAmount),
         details: cleanDetails,
+        createdAt: existingV?.createdAt ?? nowIso,
+        updatedAt: nowIso,
       };
 
-      batch.set(vRef, {
-        ...voucherDoc,
-        createdAt: existingV?.createdAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      // Remove prior linked stock_ledger & ledger_entries to guarantee zero duplicates on edit
-      for (const sl of stockLedger.filter((s) => s.voucherId === id)) {
-        batch.delete(doc(db, "workspaces", workspaceId, "stock_ledger", sl.id));
-      }
-      for (const le of ledgerEntries.filter((l) => l.voucherId === id)) {
-        batch.delete(doc(db, "workspaces", workspaceId, "ledger_entries", le.id));
-      }
-
-      // Write fresh stock movements
-      const stockRows = buildStockLedgerMovements({
+      const stockRows: StockLedgerEntry[] = buildStockLedgerMovements({
         workspaceId,
-        ownerId: uid,
+        ownerId: LOCAL_OWNER_ID,
         voucher: voucherDoc,
         items,
-      });
-      for (const sl of stockRows) {
-        batch.set(doc(db, "workspaces", workspaceId, "stock_ledger", sl.id), {
-          ...sl,
-          createdAt: serverTimestamp(),
-        });
-      }
+      }).map((sl) => ({ ...sl, createdAt: nowIso }));
 
-      // Write balanced double-entry accounting postings
-      const acctRows = buildDoubleEntryPostings({
+      const acctRows: LedgerEntry[] = buildDoubleEntryPostings({
         workspaceId,
-        ownerId: uid,
+        ownerId: LOCAL_OWNER_ID,
         voucher: voucherDoc,
-      });
-      for (const le of acctRows) {
-        batch.set(doc(db, "workspaces", workspaceId, "ledger_entries", le.id), {
-          ...le,
-          createdAt: serverTimestamp(),
-        });
-      }
+      }).map((le) => ({ ...le, createdAt: nowIso }));
 
-      // Auto-update Taka statuses linked to line items or Challan meter entries
-      if (input.status !== "draft" && input.status !== "cancelled") {
-        const shouldMarkDelivered =
-          input.voucherType === "challan" && appPrefs.autoMarkTakaDeliveredOnChallan;
-        const targetTakaStatus =
-          input.voucherType === "sales"
-            ? "Sold"
-            : shouldMarkDelivered
-              ? "Delivered"
-              : input.voucherType === "sales_return"
-                ? "In Stock"
-                : null;
+      commit((prev) => {
+        let nextVouchers = existingV
+          ? prev.vouchers.map((v) => (v.id === id ? voucherDoc : v))
+          : [...prev.vouchers, voucherDoc];
 
-        if (targetTakaStatus) {
-          const resolveLinkedTakas = (
-            lineList: VoucherLineItem[],
-            challanEntriesRaw: unknown,
-            voucherIdRef?: string,
-          ): TakaRecord[] => {
-            const matched = new Map<string, TakaRecord>();
-            for (const it of lineList) {
-              if (it.takaId) {
-                const tRec = takas.find((t) => t.id === it.takaId);
-                if (tRec) matched.set(tRec.id, tRec);
-              } else if (it.takaNumber) {
-                const norm = it.takaNumber.trim().toLowerCase();
-                const tRec = takas.find((t) => t.takaNumber.trim().toLowerCase() === norm);
-                if (tRec) matched.set(tRec.id, tRec);
-              }
-            }
-            if (Array.isArray(challanEntriesRaw)) {
-              for (const ce of challanEntriesRaw as ChallanMeterEntry[]) {
-                if (ce?.takaId) {
-                  const tRec = takas.find((t) => t.id === ce.takaId);
-                  if (tRec) matched.set(tRec.id, tRec);
-                } else if (ce?.takaNumber) {
-                  const norm = ce.takaNumber.trim().toLowerCase();
-                  const tRec = takas.find((t) => t.takaNumber.trim().toLowerCase() === norm);
-                  if (tRec) matched.set(tRec.id, tRec);
-                }
-              }
-            }
-            if (voucherIdRef) {
-              for (const t of takas) {
-                if (t.details?.["challanId"] === voucherIdRef) {
-                  matched.set(t.id, t);
-                }
-              }
-            }
-            return [...matched.values()];
-          };
+        // Bill-wise invoice adjustment for Receipt / Payment (+ Credit/Debit Note adjustment against bill)
+        if (input.adjustedInvoices && input.adjustedInvoices.length > 0) {
+          nextVouchers = nextVouchers.map((target) => {
+            const adj = input.adjustedInvoices?.find((a) => a.voucherId === target.id);
+            if (!adj || (adj.amount <= 0 && !adj.interestStatus)) return target;
+            const newPaid =
+              adj.amount > 0 ? round2(target.paidAmount + adj.amount) : target.paidAmount;
+            const newBal = Math.max(0, round2(target.grandTotal - newPaid));
+            const nextDetails: Record<string, unknown> = {
+              ...(target.details ?? {}),
+              ...(adj.interestStatus ? { interestStatus: adj.interestStatus } : {}),
+              ...(adj.interestAmount !== undefined
+                ? { lastInterestAmount: round2(adj.interestAmount) }
+                : {}),
+              ...(adj.interestPaidAmount !== undefined
+                ? {
+                    interestPaidAmount: round2(
+                      Number(target.details["interestPaidAmount"] ?? 0) + adj.interestPaidAmount,
+                    ),
+                  }
+                : {}),
+              ...(adj.overdueDays !== undefined ? { lastOverdueDays: adj.overdueDays } : {}),
+              ...(input.voucherType === "receipt" || input.voucherType === "payment"
+                ? {
+                    lastPaymentDate: input.voucherDate,
+                    lastPaymentVoucherNo: input.voucherNumber.trim(),
+                  }
+                : {}),
+            };
+            return {
+              ...target,
+              paidAmount: newPaid,
+              balanceAmount: newBal,
+              status: newBal <= 0.01 ? "settled" : newPaid > 0 ? "partial" : target.status,
+              details: nextDetails,
+              updatedAt: nowIso,
+            };
+          });
+        }
 
-          const newLinked = resolveLinkedTakas(
-            items,
-            cleanDetails["challanEntries"],
-            input.fromChallanId,
+        // Mark source Challan or PO as converted
+        if (input.fromChallanId) {
+          nextVouchers = nextVouchers.map((v) =>
+            v.id === input.fromChallanId ? { ...v, status: "converted", updatedAt: nowIso } : v,
           );
-          const newLinkedIds = new Set(newLinked.map((t) => t.id));
+        }
+        if (input.fromPoId) {
+          nextVouchers = nextVouchers.map((v) =>
+            v.id === input.fromPoId ? { ...v, status: "converted", updatedAt: nowIso } : v,
+          );
+        }
 
-          // If editing an existing challan, revert any unlinked Takas back to In Stock
-          if (existingV && input.voucherType === "challan") {
-            const prevItems = Array.isArray(existingV.details?.["items"])
-              ? (existingV.details["items"] as VoucherLineItem[])
-              : [];
-            const prevLinked = resolveLinkedTakas(
-              prevItems,
-              existingV.details?.["challanEntries"],
-              existingV.id,
+        // Auto-update Taka statuses linked to line items or Challan meter entries
+        let nextTakas = prev.takas;
+        if (input.status !== "draft" && input.status !== "cancelled") {
+          const shouldMarkDelivered =
+            input.voucherType === "challan" && appPrefs.autoMarkTakaDeliveredOnChallan;
+          const targetTakaStatus =
+            input.voucherType === "sales"
+              ? "Sold"
+              : shouldMarkDelivered
+                ? "Delivered"
+                : input.voucherType === "sales_return"
+                  ? "In Stock"
+                  : null;
+
+          if (targetTakaStatus) {
+            const resolveLinkedTakaIds = (
+              lineList: VoucherLineItem[],
+              challanEntriesRaw: unknown,
+              voucherIdRef?: string,
+            ): Set<string> => {
+              const matched = new Set<string>();
+              for (const it of lineList) {
+                if (it.takaId) {
+                  matched.add(it.takaId);
+                } else if (it.takaNumber) {
+                  const norm = it.takaNumber.trim().toLowerCase();
+                  const tRec = prev.takas.find((t) => t.takaNumber.trim().toLowerCase() === norm);
+                  if (tRec) matched.add(tRec.id);
+                }
+              }
+              if (Array.isArray(challanEntriesRaw)) {
+                for (const ce of challanEntriesRaw as ChallanMeterEntry[]) {
+                  if (ce?.takaId) {
+                    matched.add(ce.takaId);
+                  } else if (ce?.takaNumber) {
+                    const norm = ce.takaNumber.trim().toLowerCase();
+                    const tRec = prev.takas.find((t) => t.takaNumber.trim().toLowerCase() === norm);
+                    if (tRec) matched.add(tRec.id);
+                  }
+                }
+              }
+              if (voucherIdRef) {
+                for (const t of prev.takas) {
+                  if (t.details?.["challanId"] === voucherIdRef) matched.add(t.id);
+                }
+              }
+              return matched;
+            };
+
+            const newLinkedIds = resolveLinkedTakaIds(
+              items,
+              cleanDetails["challanEntries"],
+              input.fromChallanId,
             );
-            for (const prevT of prevLinked) {
-              if (!newLinkedIds.has(prevT.id) && prevT.status === "Delivered") {
-                const nextDet = { ...(prevT.details ?? {}) };
+            let prevLinkedIds = new Set<string>();
+            if (existingV && input.voucherType === "challan") {
+              const prevItems = Array.isArray(existingV.details?.["items"])
+                ? (existingV.details["items"] as VoucherLineItem[])
+                : [];
+              prevLinkedIds = resolveLinkedTakaIds(
+                prevItems,
+                existingV.details?.["challanEntries"],
+                existingV.id,
+              );
+            }
+
+            nextTakas = prev.takas.map((tRec) => {
+              if (
+                prevLinkedIds.has(tRec.id) &&
+                !newLinkedIds.has(tRec.id) &&
+                tRec.status === "Delivered"
+              ) {
+                const nextDet = { ...(tRec.details ?? {}) };
                 delete nextDet["challanId"];
                 delete nextDet["challanNumber"];
                 delete nextDet["deliveredDate"];
                 delete nextDet["deliveredParty"];
-                batch.update(doc(db, "workspaces", workspaceId, "takas", prevT.id), {
+                return {
+                  ...tRec,
                   status: "In Stock",
                   details: sanitizeDetails(nextDet),
-                  updatedAt: serverTimestamp(),
-                });
+                  updatedAt: nowIso,
+                };
+              }
+              if (!newLinkedIds.has(tRec.id) || tRec.status === "Cancelled") return tRec;
+              const nextDet: Record<string, unknown> = { ...(tRec.details ?? {}) };
+              if (targetTakaStatus === "Delivered") {
+                nextDet["challanId"] = id;
+                nextDet["challanNumber"] = input.voucherNumber.trim();
+                nextDet["deliveredDate"] = input.voucherDate;
+                nextDet["deliveredParty"] = input.partyName ?? "";
+              } else if (targetTakaStatus === "Sold") {
+                nextDet["salesInvoiceId"] = id;
+                nextDet["salesInvoiceNo"] = input.voucherNumber.trim();
+                nextDet["soldDate"] = input.voucherDate;
+              } else if (targetTakaStatus === "In Stock") {
+                delete nextDet["challanId"];
+                delete nextDet["challanNumber"];
+                delete nextDet["deliveredDate"];
+                delete nextDet["deliveredParty"];
+              }
+              return {
+                ...tRec,
+                status: targetTakaStatus,
+                details: sanitizeDetails(nextDet),
+                updatedAt: nowIso,
+              };
+            });
+          }
+        }
+
+        // Auto-create or update Beam records from Purchase lines containing Beam Number
+        const nextBeams = [...prev.beams];
+        if (
+          appPrefs.autoBeamFromPurchase &&
+          input.voucherType === "purchase" &&
+          input.status !== "draft" &&
+          input.status !== "cancelled"
+        ) {
+          const seenBeamNos = new Set<string>();
+          const voucherGodown = String(cleanDetails["godown"] || "Main Godown").slice(0, 120);
+          for (const it of items) {
+            const rawBeamNo = (it.beamNumber || "").trim();
+            if (!rawBeamNo) continue;
+            const beamKey = rawBeamNo.toLowerCase();
+            if (seenBeamNos.has(beamKey)) continue;
+            seenBeamNos.add(beamKey);
+
+            const idxBeam = nextBeams.findIndex(
+              (b) => b.beamNumber.trim().toLowerCase() === beamKey,
+            );
+            const itemMeter = round2(Number(it.meter || 0));
+            const itemWeight = round2(Number(it.weight || 0));
+
+            if (idxBeam === -1) {
+              const beamId = it.beamId || makeSafeId("beam");
+              nextBeams.push({
+                id: beamId,
+                workspaceId,
+                ownerId: LOCAL_OWNER_ID,
+                beamNumber: rawBeamNo.slice(0, 64),
+                beamDate: input.voucherDate,
+                status: "New",
+                initialMeter: itemMeter,
+                currentMeter: itemMeter,
+                netWeight: itemWeight,
+                godown: voucherGodown,
+                details: sanitizeDetails({
+                  beamQuality: it.quality || it.itemName || "",
+                  yarnType: it.category || "Beam Stock",
+                  yarnCount: it.design || "",
+                  supplierName: input.partyName || "",
+                  supplierGstin: String(cleanDetails["partyGstin"] || ""),
+                  purchaseVoucherId: id,
+                  purchaseVoucherNo: input.voucherNumber.trim(),
+                  source: "purchase",
+                }),
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              });
+            } else {
+              const existingBeam = nextBeams[idxBeam]!;
+              if (existingBeam.details?.["purchaseVoucherId"] === id) {
+                const deltaInit = round2(itemMeter - existingBeam.initialMeter);
+                const nextCurrent = Math.max(0, round2(existingBeam.currentMeter + deltaInit));
+                nextBeams[idxBeam] = {
+                  ...existingBeam,
+                  beamDate: input.voucherDate,
+                  initialMeter: itemMeter,
+                  currentMeter: nextCurrent,
+                  netWeight: itemWeight > 0 ? itemWeight : existingBeam.netWeight,
+                  godown: voucherGodown,
+                  details: sanitizeDetails({
+                    ...existingBeam.details,
+                    beamQuality:
+                      it.quality || it.itemName || existingBeam.details?.["beamQuality"] || "",
+                    supplierName: input.partyName || "",
+                    purchaseVoucherNo: input.voucherNumber.trim(),
+                  }),
+                  updatedAt: nowIso,
+                };
               }
             }
           }
-
-          for (const tRec of newLinked) {
-            if (tRec.status === "Cancelled") continue;
-            const nextDet: Record<string, unknown> = { ...(tRec.details ?? {}) };
-            if (targetTakaStatus === "Delivered") {
-              nextDet["challanId"] = id;
-              nextDet["challanNumber"] = input.voucherNumber.trim();
-              nextDet["deliveredDate"] = input.voucherDate;
-              nextDet["deliveredParty"] = input.partyName ?? "";
-            } else if (targetTakaStatus === "Sold") {
-              nextDet["salesInvoiceId"] = id;
-              nextDet["salesInvoiceNo"] = input.voucherNumber.trim();
-              nextDet["soldDate"] = input.voucherDate;
-            } else if (targetTakaStatus === "In Stock") {
-              delete nextDet["challanId"];
-              delete nextDet["challanNumber"];
-              delete nextDet["deliveredDate"];
-              delete nextDet["deliveredParty"];
-            }
-            batch.update(doc(db, "workspaces", workspaceId, "takas", tRec.id), {
-              status: targetTakaStatus,
-              details: sanitizeDetails(nextDet),
-              updatedAt: serverTimestamp(),
-            });
-          }
         }
-      }
 
-      // Bill-wise invoice adjustment for Receipt / Payment
-      if (input.adjustedInvoices && input.adjustedInvoices.length > 0) {
-        for (const adj of input.adjustedInvoices) {
-          if (adj.amount <= 0) continue;
-          const target = vouchers.find((v) => v.id === adj.voucherId);
-          if (!target) continue;
-          const newPaid = round2(target.paidAmount + adj.amount);
-          const newBal = Math.max(0, round2(target.grandTotal - newPaid));
-          batch.update(doc(db, "workspaces", workspaceId, "vouchers", target.id), {
-            paidAmount: newPaid,
-            balanceAmount: newBal,
-            status: newBal <= 0.01 ? "settled" : "partial",
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
-
-      // Auto-create or update Beam records from Purchase lines containing Beam Number
-      if (
-        appPrefs.autoBeamFromPurchase &&
-        input.voucherType === "purchase" &&
-        input.status !== "draft" &&
-        input.status !== "cancelled"
-      ) {
-        const seenBeamNos = new Set<string>();
-        const voucherGodown = String(cleanDetails["godown"] || "Main Godown").slice(0, 120);
-        for (const it of items) {
-          const rawBeamNo = (it.beamNumber || "").trim();
-          if (!rawBeamNo) continue;
-          const beamKey = rawBeamNo.toLowerCase();
-          if (seenBeamNos.has(beamKey)) continue;
-          seenBeamNos.add(beamKey);
-
-          const existingBeam = beams.find((b) => b.beamNumber.trim().toLowerCase() === beamKey);
-          const itemMeter = round2(Number(it.meter || 0));
-          const itemWeight = round2(Number(it.weight || 0));
-
-          if (!existingBeam) {
-            const beamId = it.beamId || makeSafeId("beam");
-            batch.set(doc(db, "workspaces", workspaceId, "beams", beamId), {
-              id: beamId,
+        return {
+          ...prev,
+          vouchers: nextVouchers,
+          stockLedger: [...prev.stockLedger.filter((s) => s.voucherId !== id), ...stockRows],
+          ledgerEntries: [...prev.ledgerEntries.filter((l) => l.voucherId !== id), ...acctRows],
+          takas: nextTakas,
+          beams: nextBeams,
+          operations: [
+            makeAuditOp(
+              existingV ? "VOUCHER_EDIT" : "VOUCHER_POST",
+              `${input.voucherType.toUpperCase()} ${input.voucherNumber} · ₹${round2(input.grandTotal)}`,
               workspaceId,
-              ownerId: uid,
-              beamNumber: rawBeamNo.slice(0, 64),
-              beamDate: input.voucherDate,
-              status: "New",
-              initialMeter: itemMeter,
-              currentMeter: itemMeter,
-              netWeight: itemWeight,
-              godown: voucherGodown,
-              details: sanitizeDetails({
-                beamQuality: it.quality || it.itemName || "",
-                yarnType: it.category || "Beam Stock",
-                yarnCount: it.design || "",
-                supplierName: input.partyName || "",
-                supplierGstin: String(cleanDetails["partyGstin"] || ""),
-                purchaseVoucherId: id,
-                purchaseVoucherNo: input.voucherNumber.trim(),
-                source: "purchase",
-              }),
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          } else if (existingBeam.details?.["purchaseVoucherId"] === id) {
-            const deltaInit = round2(itemMeter - existingBeam.initialMeter);
-            const nextCurrent = Math.max(0, round2(existingBeam.currentMeter + deltaInit));
-            batch.update(doc(db, "workspaces", workspaceId, "beams", existingBeam.id), {
-              beamDate: input.voucherDate,
-              initialMeter: itemMeter,
-              currentMeter: nextCurrent,
-              netWeight: itemWeight > 0 ? itemWeight : existingBeam.netWeight,
-              godown: voucherGodown,
-              details: sanitizeDetails({
-                ...existingBeam.details,
-                beamQuality:
-                  it.quality || it.itemName || existingBeam.details?.["beamQuality"] || "",
-                supplierName: input.partyName || "",
-                purchaseVoucherNo: input.voucherNumber.trim(),
-              }),
-              updatedAt: serverTimestamp(),
-            });
-          }
-        }
-      }
+            ),
+            ...prev.operations,
+          ].slice(0, 500),
+        };
+      });
 
-      // Mark source Challan or PO as converted
-      if (input.fromChallanId) {
-        batch.update(doc(db, "workspaces", workspaceId, "vouchers", input.fromChallanId), {
-          status: "converted",
-          updatedAt: serverTimestamp(),
-        });
-      }
-      if (input.fromPoId) {
-        batch.update(doc(db, "workspaces", workspaceId, "vouchers", input.fromPoId), {
-          status: "converted",
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      appendAudit(
-        batch,
-        existingV ? "VOUCHER_EDIT" : "VOUCHER_POST",
-        `${input.voucherType.toUpperCase()} ${input.voucherNumber} · ₹${round2(input.grandTotal)}`,
-      );
-
-      try {
-        await batch.commit();
-        return id;
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          existingV ? OperationType.UPDATE : OperationType.CREATE,
-          `workspaces/${workspaceId}/vouchers/${id}`,
-        );
-      }
+      return id;
     },
     [
       appPrefs.autoBeamFromPurchase,
       appPrefs.autoMarkTakaDeliveredOnChallan,
       appPrefs.requireChallanForSales,
-      beams,
+      commit,
       itemStockMap,
-      ledgerEntries,
-      stockLedger,
-      takas,
-      uid,
-      user?.email,
       vouchers,
-      workspace,
+      workspace.allowNegativeStock,
       workspaceId,
     ],
   );
 
   const cancelVoucher = useCallback(
     async (voucher: VoucherRecord) => {
-      if (!workspaceId || !uid) return;
-      const db = getFirebaseDb();
-      const batch = writeBatch(db);
-      batch.update(doc(db, "workspaces", workspaceId, "vouchers", voucher.id), {
-        status: "cancelled",
-        updatedAt: serverTimestamp(),
-      });
-      for (const sl of stockLedger.filter((s) => s.voucherId === voucher.id)) {
-        batch.delete(doc(db, "workspaces", workspaceId, "stock_ledger", sl.id));
-      }
-      for (const le of ledgerEntries.filter((l) => l.voucherId === voucher.id)) {
-        batch.delete(doc(db, "workspaces", workspaceId, "ledger_entries", le.id));
-      }
-      const items = (voucher.details?.["items"] as VoucherLineItem[] | undefined) ?? [];
-      const challanEntries =
-        (voucher.details?.["challanEntries"] as ChallanMeterEntry[] | undefined) ?? [];
-      const takaIdsToRevert = new Set<string>();
-      for (const it of items) {
-        if (it.takaId) takaIdsToRevert.add(it.takaId);
-      }
-      for (const ce of challanEntries) {
-        if (ce.takaId) takaIdsToRevert.add(ce.takaId);
-      }
-      for (const t of takas) {
-        if (
-          t.details?.["challanId"] === voucher.id ||
-          t.details?.["salesInvoiceId"] === voucher.id
-        ) {
-          takaIdsToRevert.add(t.id);
+      const nowIso = new Date().toISOString();
+      commit((prev) => {
+        const items = (voucher.details?.["items"] as VoucherLineItem[] | undefined) ?? [];
+        const challanEntries =
+          (voucher.details?.["challanEntries"] as ChallanMeterEntry[] | undefined) ?? [];
+        const takaIdsToRevert = new Set<string>();
+        for (const it of items) {
+          if (it.takaId) takaIdsToRevert.add(it.takaId);
         }
-      }
-      for (const tid of takaIdsToRevert) {
-        const tRec = takas.find((t) => t.id === tid);
-        const nextDet = { ...(tRec?.details ?? {}) };
-        delete nextDet["challanId"];
-        delete nextDet["challanNumber"];
-        delete nextDet["deliveredDate"];
-        delete nextDet["deliveredParty"];
-        delete nextDet["salesInvoiceId"];
-        delete nextDet["salesInvoiceNo"];
-        batch.update(doc(db, "workspaces", workspaceId, "takas", tid), {
-          status: "In Stock",
-          details: sanitizeDetails(nextDet),
-          updatedAt: serverTimestamp(),
+        for (const ce of challanEntries) {
+          if (ce.takaId) takaIdsToRevert.add(ce.takaId);
+        }
+        for (const t of prev.takas) {
+          if (
+            t.details?.["challanId"] === voucher.id ||
+            t.details?.["salesInvoiceId"] === voucher.id
+          ) {
+            takaIdsToRevert.add(t.id);
+          }
+        }
+
+        const nextTakas = prev.takas.map((tRec) => {
+          if (!takaIdsToRevert.has(tRec.id)) return tRec;
+          const nextDet = { ...(tRec.details ?? {}) };
+          delete nextDet["challanId"];
+          delete nextDet["challanNumber"];
+          delete nextDet["deliveredDate"];
+          delete nextDet["deliveredParty"];
+          delete nextDet["salesInvoiceId"];
+          delete nextDet["salesInvoiceNo"];
+          return {
+            ...tRec,
+            status: "In Stock" as const,
+            details: sanitizeDetails(nextDet),
+            updatedAt: nowIso,
+          };
         });
-      }
-      appendAudit(
-        batch,
-        "VOUCHER_CANCEL",
-        `Cancelled ${voucher.voucherType} ${voucher.voucherNumber}`,
-      );
-      try {
-        await batch.commit();
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          OperationType.UPDATE,
-          `workspaces/${workspaceId}/vouchers/${voucher.id}`,
-        );
-      }
+
+        return {
+          ...prev,
+          vouchers: prev.vouchers.map((v) =>
+            v.id === voucher.id ? { ...v, status: "cancelled", updatedAt: nowIso } : v,
+          ),
+          stockLedger: prev.stockLedger.filter((s) => s.voucherId !== voucher.id),
+          ledgerEntries: prev.ledgerEntries.filter((l) => l.voucherId !== voucher.id),
+          takas: nextTakas,
+          operations: [
+            makeAuditOp(
+              "VOUCHER_CANCEL",
+              `Cancelled ${voucher.voucherType} ${voucher.voucherNumber}`,
+              workspaceId,
+            ),
+            ...prev.operations,
+          ].slice(0, 500),
+        };
+      });
     },
-    [ledgerEntries, stockLedger, takas, uid, user?.email, workspaceId],
+    [commit, workspaceId],
+  );
+
+  const updateVoucherInterestStatus: ERPContextValue["updateVoucherInterestStatus"] = useCallback(
+    async (voucherId, interestStatus, interestPaidAmount) => {
+      const nowIso = new Date().toISOString();
+      commit((prev) => {
+        const target = prev.vouchers.find((v) => v.id === voucherId);
+        if (!target) return prev;
+        const computedAmt =
+          interestPaidAmount !== undefined
+            ? round2(interestPaidAmount)
+            : Number(target.details["interestAmount"] ?? target.details["lastInterestAmount"] ?? 0);
+        const updatedVoucher: VoucherRecord = {
+          ...target,
+          details: {
+            ...target.details,
+            interestStatus,
+            interestPaid: interestStatus === "paid",
+            interestPaidAmount: interestStatus === "paid" ? computedAmt : 0,
+            ...(interestStatus === "paid" ? { interestPaidDate: todayISO() } : {}),
+          },
+          updatedAt: nowIso,
+        };
+        const acctRows: LedgerEntry[] = buildDoubleEntryPostings({
+          workspaceId,
+          ownerId: LOCAL_OWNER_ID,
+          voucher: updatedVoucher,
+        }).map((le) => ({ ...le, createdAt: nowIso }));
+
+        const linkedIds = Array.isArray(target.details["adjustedInvoiceIds"])
+          ? (target.details["adjustedInvoiceIds"] as string[])
+          : [];
+        const updatedVouchers = prev.vouchers.map((v) => {
+          if (v.id === voucherId) return updatedVoucher;
+          if (linkedIds.includes(v.id)) {
+            const billInterest = Number(v.details["lastInterestAmount"] ?? computedAmt);
+            return {
+              ...v,
+              details: {
+                ...v.details,
+                interestStatus,
+                interestPaid: interestStatus === "paid",
+                interestPaidAmount:
+                  interestStatus === "paid"
+                    ? linkedIds.length === 1
+                      ? computedAmt
+                      : billInterest
+                    : 0,
+              },
+              updatedAt: nowIso,
+            };
+          }
+          return v;
+        });
+
+        return {
+          ...prev,
+          vouchers: updatedVouchers,
+          ledgerEntries:
+            updatedVoucher.voucherType === "receipt" || updatedVoucher.voucherType === "payment"
+              ? [...prev.ledgerEntries.filter((l) => l.voucherId !== voucherId), ...acctRows]
+              : prev.ledgerEntries,
+          operations: [
+            makeAuditOp(
+              "INTEREST_STATUS",
+              `${target.voucherNumber} interest marked ${interestStatus.toUpperCase()}`,
+              workspaceId,
+            ),
+            ...prev.operations,
+          ].slice(0, 500),
+        };
+      });
+    },
+    [commit, workspaceId],
   );
 
   const saveBeam: ERPContextValue["saveBeam"] = useCallback(
     async (data) => {
-      if (!workspaceId || !uid) throw new Error("Not signed in");
-      const db = getFirebaseDb();
       const id = data.id || makeSafeId("beam");
       const dup = beams.find(
         (b) =>
@@ -986,11 +930,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (dup) throw new Error(`Duplicate Beam Number "${data.beamNumber}" already exists.`);
 
       const existingBeam = beams.find((b) => b.id === id);
-      const batch = writeBatch(db);
-      batch.set(doc(db, "workspaces", workspaceId, "beams", id), {
+      const nowIso = new Date().toISOString();
+      const record: BeamRecord = {
         id,
         workspaceId,
-        ownerId: existingBeam?.ownerId ?? uid,
+        ownerId: existingBeam?.ownerId ?? LOCAL_OWNER_ID,
         beamNumber: data.beamNumber.trim().slice(0, 64),
         beamDate: data.beamDate,
         status: data.status,
@@ -1000,48 +944,44 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...(data.machineNumber ? { machineNumber: data.machineNumber.slice(0, 64) } : {}),
         ...(data.godown ? { godown: data.godown.slice(0, 120) } : {}),
         details: sanitizeDetails(data.details ?? {}),
-        createdAt: existingBeam?.createdAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      appendAudit(
-        batch,
-        existingBeam ? "BEAM_UPDATE" : "BEAM_CREATE",
-        `Beam ${data.beamNumber} (${data.status})`,
-      );
-      try {
-        await batch.commit();
-        return id;
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          existingBeam ? OperationType.UPDATE : OperationType.CREATE,
-          `workspaces/${workspaceId}/beams/${id}`,
-        );
-      }
+        createdAt: existingBeam?.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      };
+      commit((prev) => ({
+        ...prev,
+        beams: existingBeam
+          ? prev.beams.map((b) => (b.id === id ? record : b))
+          : [...prev.beams, record],
+        operations: [
+          makeAuditOp(
+            existingBeam ? "BEAM_UPDATE" : "BEAM_CREATE",
+            `Beam ${data.beamNumber} (${data.status})`,
+            workspaceId,
+          ),
+          ...prev.operations,
+        ].slice(0, 500),
+      }));
+      return id;
     },
-    [beams, uid, user?.email, workspaceId],
+    [beams, commit, workspaceId],
   );
 
   const deleteBeam = useCallback(
     async (id: string) => {
-      if (!workspaceId) return;
-      const db = getFirebaseDb();
-      const batch = writeBatch(db);
-      batch.delete(doc(db, "workspaces", workspaceId, "beams", id));
-      appendAudit(batch, "BEAM_DELETE", `Deleted beam ${id}`);
-      try {
-        await batch.commit();
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `workspaces/${workspaceId}/beams/${id}`);
-      }
+      commit((prev) => ({
+        ...prev,
+        beams: prev.beams.filter((b) => b.id !== id),
+        operations: [
+          makeAuditOp("BEAM_DELETE", `Deleted beam ${id}`, workspaceId),
+          ...prev.operations,
+        ].slice(0, 500),
+      }));
     },
-    [uid, user?.email, workspaceId],
+    [commit, workspaceId],
   );
 
   const saveTaka: ERPContextValue["saveTaka"] = useCallback(
     async (data) => {
-      if (!workspaceId || !uid || !workspace) throw new Error("Not signed in");
-      const db = getFirebaseDb();
       const id = data.id || makeSafeId("taka");
       const dup = takas.find(
         (t) =>
@@ -1056,12 +996,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const cleanMeter = round2(data.meter);
       const newBeamNo = (data.beamNumber || "").trim();
       const oldBeamNo = (existingTaka?.beamNumber || "").trim();
+      const nowIso = new Date().toISOString();
 
-      const batch = writeBatch(db);
-      batch.set(doc(db, "workspaces", workspaceId, "takas", id), {
+      const record: TakaRecord = {
         id,
         workspaceId,
-        ownerId: existingTaka?.ownerId ?? uid,
+        ownerId: existingTaka?.ownerId ?? LOCAL_OWNER_ID,
         takaNumber: data.takaNumber.trim().slice(0, 64),
         takaDate: data.takaDate,
         status: data.status,
@@ -1073,113 +1013,72 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...(data.quality ? { quality: data.quality.slice(0, 120) } : {}),
         ...(data.godown ? { godown: data.godown.slice(0, 120) } : {}),
         details: sanitizeDetails(data.details ?? {}),
-        createdAt: existingTaka?.createdAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+        createdAt: existingTaka?.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      };
 
-      // Automatically deduct ("less") Taka meter from linked Beam's currentMeter
-      if (appPrefs.autoDeductBeamOnTaka && !existingTaka && newBeamNo && cleanMeter > 0) {
-        const bm = beams.find((b) => b.beamNumber.trim().toLowerCase() === newBeamNo.toLowerCase());
-        if (bm) {
+      commit((prev) => {
+        const nextBeams = [...prev.beams];
+        const adjustBeam = (beamNo: string, delta: number, machine?: string) => {
+          const idx = nextBeams.findIndex(
+            (b) => b.beamNumber.trim().toLowerCase() === beamNo.toLowerCase(),
+          );
+          if (idx === -1) return;
+          const bm = nextBeams[idx]!;
           const { nextMeter, nextStatus } = computeBeamMeterAfterTakaChange(
             bm.currentMeter,
-            cleanMeter,
+            delta,
             bm.status,
           );
-          batch.update(doc(db, "workspaces", workspaceId, "beams", bm.id), {
-            currentMeter: nextMeter,
+          nextBeams[idx] = {
+            ...bm,
+            currentMeter:
+              delta < 0 && bm.initialMeter > 0 ? Math.min(bm.initialMeter, nextMeter) : nextMeter,
             status: nextStatus,
-            ...(!bm.machineNumber && data.machineNumber
-              ? { machineNumber: data.machineNumber.slice(0, 64) }
-              : {}),
-            updatedAt: serverTimestamp(),
-          });
-        }
-      } else if (appPrefs.autoDeductBeamOnTaka && existingTaka) {
-        if (oldBeamNo.toLowerCase() === newBeamNo.toLowerCase()) {
-          const delta = round2(cleanMeter - existingTaka.meter);
-          if (newBeamNo && Math.abs(delta) > 0.001) {
-            const bm = beams.find(
-              (b) => b.beamNumber.trim().toLowerCase() === newBeamNo.toLowerCase(),
-            );
-            if (bm) {
-              const { nextMeter, nextStatus } = computeBeamMeterAfterTakaChange(
-                bm.currentMeter,
-                delta,
-                bm.status,
-              );
-              batch.update(doc(db, "workspaces", workspaceId, "beams", bm.id), {
-                currentMeter: nextMeter,
-                status: nextStatus,
-                updatedAt: serverTimestamp(),
-              });
-            }
-          }
-        } else {
-          if (oldBeamNo && existingTaka.meter > 0) {
-            const oldBm = beams.find(
-              (b) => b.beamNumber.trim().toLowerCase() === oldBeamNo.toLowerCase(),
-            );
-            if (oldBm) {
-              const { nextMeter, nextStatus } = computeBeamMeterAfterTakaChange(
-                oldBm.currentMeter,
-                -existingTaka.meter,
-                oldBm.status,
-              );
-              batch.update(doc(db, "workspaces", workspaceId, "beams", oldBm.id), {
-                currentMeter:
-                  oldBm.initialMeter > 0 ? Math.min(oldBm.initialMeter, nextMeter) : nextMeter,
-                status: nextStatus,
-                updatedAt: serverTimestamp(),
-              });
-            }
-          }
-          if (newBeamNo && cleanMeter > 0) {
-            const newBm = beams.find(
-              (b) => b.beamNumber.trim().toLowerCase() === newBeamNo.toLowerCase(),
-            );
-            if (newBm) {
-              const { nextMeter, nextStatus } = computeBeamMeterAfterTakaChange(
-                newBm.currentMeter,
-                cleanMeter,
-                newBm.status,
-              );
-              batch.update(doc(db, "workspaces", workspaceId, "beams", newBm.id), {
-                currentMeter: nextMeter,
-                status: nextStatus,
-                updatedAt: serverTimestamp(),
-              });
-            }
-          }
-        }
-      }
+            ...(!bm.machineNumber && machine ? { machineNumber: machine.slice(0, 64) } : {}),
+            updatedAt: nowIso,
+          };
+        };
 
-      appendAudit(
-        batch,
-        existingTaka ? "TAKA_UPDATE" : "TAKA_CREATE",
-        `Taka ${data.takaNumber} · ${cleanMeter}m${newBeamNo ? ` (Beam ${newBeamNo})` : ""}`,
-      );
-      try {
-        await batch.commit();
-        return id;
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          existingTaka ? OperationType.UPDATE : OperationType.CREATE,
-          `workspaces/${workspaceId}/takas/${id}`,
-        );
-      }
+        if (appPrefs.autoDeductBeamOnTaka && !existingTaka && newBeamNo && cleanMeter > 0) {
+          adjustBeam(newBeamNo, cleanMeter, data.machineNumber);
+        } else if (appPrefs.autoDeductBeamOnTaka && existingTaka) {
+          if (oldBeamNo.toLowerCase() === newBeamNo.toLowerCase()) {
+            const delta = round2(cleanMeter - existingTaka.meter);
+            if (newBeamNo && Math.abs(delta) > 0.001) adjustBeam(newBeamNo, delta);
+          } else {
+            if (oldBeamNo && existingTaka.meter > 0) adjustBeam(oldBeamNo, -existingTaka.meter);
+            if (newBeamNo && cleanMeter > 0) adjustBeam(newBeamNo, cleanMeter);
+          }
+        }
+
+        return {
+          ...prev,
+          takas: existingTaka
+            ? prev.takas.map((t) => (t.id === id ? record : t))
+            : [...prev.takas, record],
+          beams: nextBeams,
+          operations: [
+            makeAuditOp(
+              existingTaka ? "TAKA_UPDATE" : "TAKA_CREATE",
+              `Taka ${data.takaNumber} · ${cleanMeter}m${newBeamNo ? ` (Beam ${newBeamNo})` : ""}`,
+              workspaceId,
+            ),
+            ...prev.operations,
+          ].slice(0, 500),
+        };
+      });
+      return id;
     },
-    [appPrefs.autoDeductBeamOnTaka, beams, takas, uid, user?.email, workspace, workspaceId],
+    [appPrefs.autoDeductBeamOnTaka, commit, takas, workspace.takaAvgWeightBasis, workspaceId],
   );
 
   const bulkSaveTakas: ERPContextValue["bulkSaveTakas"] = useCallback(
     async (items) => {
-      if (!workspaceId || !uid || !workspace) throw new Error("Not signed in");
-      const db = getFirebaseDb();
-      const batch = writeBatch(db);
       let count = 0;
+      const nowIso = new Date().toISOString();
       const seenNumbers = new Set(takas.map((t) => t.takaNumber.trim().toLowerCase()));
+      const newRecords: TakaRecord[] = [];
       const beamDeductions = new Map<string, { meter: number; machine: string }>();
 
       for (const data of items) {
@@ -1194,10 +1093,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const avgWet = calculateTakaAverageWet(basisWeight, cleanMeter);
         const cleanBeam = (data.beamNumber || "").trim();
 
-        batch.set(doc(db, "workspaces", workspaceId, "takas", id), {
+        newRecords.push({
           id,
           workspaceId,
-          ownerId: uid,
+          ownerId: LOCAL_OWNER_ID,
           takaNumber: data.takaNumber.trim().slice(0, 64),
           takaDate: data.takaDate,
           status: data.status,
@@ -1209,8 +1108,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...(data.quality ? { quality: data.quality.slice(0, 120) } : {}),
           ...(data.godown ? { godown: data.godown.slice(0, 120) } : {}),
           details: sanitizeDetails(data.details ?? {}),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+          createdAt: nowIso,
+          updatedAt: nowIso,
         });
 
         if (cleanBeam && cleanMeter > 0) {
@@ -1226,419 +1125,403 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         count++;
       }
 
-      // Deduct aggregated Taka meters per Beam atomically
-      if (appPrefs.autoDeductBeamOnTaka) {
-        for (const [bKey, ded] of beamDeductions.entries()) {
-          const bm = beams.find((b) => b.beamNumber.trim().toLowerCase() === bKey);
-          if (!bm) continue;
-          const { nextMeter, nextStatus } = computeBeamMeterAfterTakaChange(
-            bm.currentMeter,
-            ded.meter,
-            bm.status,
-          );
-          batch.update(doc(db, "workspaces", workspaceId, "beams", bm.id), {
-            currentMeter: nextMeter,
-            status: nextStatus,
-            ...(!bm.machineNumber && ded.machine
-              ? { machineNumber: ded.machine.slice(0, 64) }
-              : {}),
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
-
-      appendAudit(batch, "TAKA_BULK_IMPORT", `Added ${count} Taka records`);
-      try {
-        await batch.commit();
-        return count;
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `workspaces/${workspaceId}/takas`);
-      }
+      commit((prev) => {
+        const nextBeams = appPrefs.autoDeductBeamOnTaka
+          ? prev.beams.map((bm) => {
+              const ded = beamDeductions.get(bm.beamNumber.trim().toLowerCase());
+              if (!ded) return bm;
+              const { nextMeter, nextStatus } = computeBeamMeterAfterTakaChange(
+                bm.currentMeter,
+                ded.meter,
+                bm.status,
+              );
+              return {
+                ...bm,
+                currentMeter: nextMeter,
+                status: nextStatus,
+                ...(!bm.machineNumber && ded.machine
+                  ? { machineNumber: ded.machine.slice(0, 64) }
+                  : {}),
+                updatedAt: nowIso,
+              };
+            })
+          : prev.beams;
+        return {
+          ...prev,
+          takas: [...prev.takas, ...newRecords],
+          beams: nextBeams,
+          operations: [
+            makeAuditOp("TAKA_BULK_IMPORT", `Added ${count} Taka records`, workspaceId),
+            ...prev.operations,
+          ].slice(0, 500),
+        };
+      });
+      return count;
     },
-    [appPrefs.autoDeductBeamOnTaka, beams, takas, uid, user?.email, workspace, workspaceId],
+    [appPrefs.autoDeductBeamOnTaka, commit, takas, workspace.takaAvgWeightBasis, workspaceId],
   );
 
   const deleteTaka = useCallback(
     async (id: string) => {
-      if (!workspaceId) return;
-      const db = getFirebaseDb();
-      const batch = writeBatch(db);
-      const target = takas.find((t) => t.id === id);
-      batch.delete(doc(db, "workspaces", workspaceId, "takas", id));
+      const nowIso = new Date().toISOString();
+      commit((prev) => {
+        const target = prev.takas.find((t) => t.id === id);
+        const nextBeams =
+          target?.beamNumber && target.meter > 0
+            ? prev.beams.map((bm) => {
+                if (
+                  bm.beamNumber.trim().toLowerCase() !== target.beamNumber!.trim().toLowerCase()
+                ) {
+                  return bm;
+                }
+                const { nextMeter, nextStatus } = computeBeamMeterAfterTakaChange(
+                  bm.currentMeter,
+                  -target.meter,
+                  bm.status,
+                );
+                return {
+                  ...bm,
+                  currentMeter:
+                    bm.initialMeter > 0 ? Math.min(bm.initialMeter, nextMeter) : nextMeter,
+                  status: nextStatus,
+                  updatedAt: nowIso,
+                };
+              })
+            : prev.beams;
 
-      if (target?.beamNumber && target.meter > 0) {
-        const bm = beams.find(
-          (b) => b.beamNumber.trim().toLowerCase() === target.beamNumber!.trim().toLowerCase(),
-        );
-        if (bm) {
-          const { nextMeter, nextStatus } = computeBeamMeterAfterTakaChange(
-            bm.currentMeter,
-            -target.meter,
-            bm.status,
-          );
-          batch.update(doc(db, "workspaces", workspaceId, "beams", bm.id), {
-            currentMeter: bm.initialMeter > 0 ? Math.min(bm.initialMeter, nextMeter) : nextMeter,
-            status: nextStatus,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
-
-      appendAudit(batch, "TAKA_DELETE", `Deleted taka ${target?.takaNumber || id}`);
-      try {
-        await batch.commit();
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `workspaces/${workspaceId}/takas/${id}`);
-      }
+        return {
+          ...prev,
+          takas: prev.takas.filter((t) => t.id !== id),
+          beams: nextBeams,
+          operations: [
+            makeAuditOp("TAKA_DELETE", `Deleted taka ${target?.takaNumber || id}`, workspaceId),
+            ...prev.operations,
+          ].slice(0, 500),
+        };
+      });
     },
-    [beams, takas, uid, user?.email, workspaceId],
+    [commit, workspaceId],
   );
 
   const saveOperation: ERPContextValue["saveOperation"] = useCallback(
     async (data) => {
-      if (!workspaceId || !uid) throw new Error("Not signed in");
-      const db = getFirebaseDb();
       const id = data.id || makeSafeId(`op_${data.opType.slice(0, 4)}`);
       const existingOp = operations.find((o) => o.id === id);
-      const batch = writeBatch(db);
-      batch.set(doc(db, "workspaces", workspaceId, "operations", id), {
+      const nowIso = new Date().toISOString();
+      const record: OperationRecord = {
         id,
         workspaceId,
-        ownerId: existingOp?.ownerId ?? uid,
+        ownerId: existingOp?.ownerId ?? LOCAL_OWNER_ID,
         opType: data.opType,
         refNumber: data.refNumber.trim().slice(0, 64),
         opDate: data.opDate,
         status: data.status.slice(0, 48),
         details: sanitizeDetails(data.details ?? {}),
-        createdAt: existingOp?.createdAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      if (data.opType !== "audit_log") {
-        appendAudit(batch, `OP_${data.opType.toUpperCase()}`, `${data.refNumber} (${data.status})`);
-      }
-      try {
-        await batch.commit();
-        return id;
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          existingOp ? OperationType.UPDATE : OperationType.CREATE,
-          `workspaces/${workspaceId}/operations/${id}`,
-        );
-      }
+        createdAt: existingOp?.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      };
+      commit((prev) => ({
+        ...prev,
+        operations: existingOp
+          ? prev.operations.map((o) => (o.id === id ? record : o))
+          : data.opType !== "audit_log"
+            ? [
+                makeAuditOp(
+                  `OP_${data.opType.toUpperCase()}`,
+                  `${data.refNumber} (${data.status})`,
+                  workspaceId,
+                ),
+                record,
+                ...prev.operations,
+              ].slice(0, 500)
+            : [record, ...prev.operations].slice(0, 500),
+      }));
+      return id;
     },
-    [operations, uid, user?.email, workspaceId],
+    [commit, operations, workspaceId],
   );
 
   const deleteOperation = useCallback(
     async (id: string) => {
-      if (!workspaceId) return;
-      const db = getFirebaseDb();
-      const batch = writeBatch(db);
-      batch.delete(doc(db, "workspaces", workspaceId, "operations", id));
-      try {
-        await batch.commit();
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          OperationType.DELETE,
-          `workspaces/${workspaceId}/operations/${id}`,
-        );
-      }
+      commit((prev) => ({
+        ...prev,
+        operations: prev.operations.filter((o) => o.id !== id),
+      }));
     },
-    [workspaceId],
+    [commit],
   );
 
   const toggleLedgerReconciled = useCallback(
     async (entry: LedgerEntry) => {
-      if (!workspaceId) return;
-      const db = getFirebaseDb();
-      const batch = writeBatch(db);
-      batch.update(doc(db, "workspaces", workspaceId, "ledger_entries", entry.id), {
-        reconciled: !entry.reconciled,
-      });
-      try {
-        await batch.commit();
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          OperationType.UPDATE,
-          `workspaces/${workspaceId}/ledger_entries/${entry.id}`,
-        );
-      }
+      commit((prev) => ({
+        ...prev,
+        ledgerEntries: prev.ledgerEntries.map((l) =>
+          l.id === entry.id ? { ...l, reconciled: !l.reconciled } : l,
+        ),
+      }));
     },
-    [workspaceId],
+    [commit],
   );
 
   const updateWorkspaceSettings = useCallback(
     async (patch: Partial<Workspace>) => {
-      if (!workspaceId || !workspace) return;
-      const db = getFirebaseDb();
-      const batch = writeBatch(db);
-      const allowed: Record<string, unknown> = {};
-      const keys: (keyof Workspace)[] = [
-        "companyName",
-        "gstin",
-        "state",
-        "stateCode",
-        "address",
-        "phone",
-        "email",
-        "financialYear",
-        "takaAvgWeightBasis",
-        "stockValuationMethod",
-        "allowNegativeStock",
-        "bankName",
-        "bankAccountNo",
-        "bankIfsc",
-        "invoiceTerms",
-      ];
-      for (const k of keys) {
-        if (patch[k] !== undefined) allowed[k] = patch[k];
-      }
-      allowed["updatedAt"] = serverTimestamp();
-      batch.update(doc(db, "workspaces", workspaceId), allowed);
-      appendAudit(batch, "SETTINGS_UPDATE", `Updated company/ERP settings`);
-      try {
-        await batch.commit();
-        toast.success("Workspace settings updated");
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `workspaces/${workspaceId}`);
-      }
+      const nowIso = new Date().toISOString();
+      commit((prev) => ({
+        ...prev,
+        workspace: {
+          ...prev.workspace,
+          ...patch,
+          updatedAt: nowIso,
+        },
+        operations: [
+          makeAuditOp("SETTINGS_UPDATE", "Updated company/ERP settings", workspaceId),
+          ...prev.operations,
+        ].slice(0, 500),
+      }));
+      toast.success("Workspace settings updated");
     },
-    [uid, user?.email, workspace, workspaceId],
+    [commit, workspaceId],
   );
 
   const updateAppPrefs = useCallback(
     async (patch: Partial<AppPreferences>) => {
-      if (!workspaceId || !uid) return;
-      const db = getFirebaseDb();
-      const existingCfg = masters.find((m) => m.id === "app_config_master");
-      const merged: AppPreferences = {
-        ...appPrefs,
-        ...patch,
-        enabledModules: {
-          ...appPrefs.enabledModules,
-          ...(patch.enabledModules ?? {}),
-        },
-      };
-      const ref = doc(db, "workspaces", workspaceId, "masters", "app_config_master");
-      try {
-        await setDoc(ref, {
+      const nowIso = new Date().toISOString();
+      commit((prev) => {
+        const existingCfg = prev.masters.find((m) => m.id === "app_config_master");
+        const currPrefs = existingCfg
+          ? mergeAppPreferences(existingCfg.details ?? null)
+          : DEFAULT_APP_PREFERENCES;
+        const merged: AppPreferences = {
+          ...currPrefs,
+          ...patch,
+          enabledModules: {
+            ...currPrefs.enabledModules,
+            ...(patch.enabledModules ?? {}),
+          },
+        };
+        const cfgMaster: MasterRecord = {
           id: "app_config_master",
           workspaceId,
-          ownerId: existingCfg?.ownerId ?? uid,
+          ownerId: existingCfg?.ownerId ?? LOCAL_OWNER_ID,
           masterType: "company",
           code: "APP_CONFIG",
           name: "Workspace App & Print Preferences",
           active: true,
           details: sanitizeDetails(merged as unknown as Record<string, unknown>, 48),
-          createdAt: existingCfg?.createdAt ?? serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        toast.success("App preferences saved");
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          existingCfg ? OperationType.UPDATE : OperationType.CREATE,
-          `workspaces/${workspaceId}/masters/app_config_master`,
-        );
-      }
+          createdAt: existingCfg?.createdAt ?? nowIso,
+          updatedAt: nowIso,
+        };
+        return {
+          ...prev,
+          masters: existingCfg
+            ? prev.masters.map((m) => (m.id === "app_config_master" ? cfgMaster : m))
+            : [...prev.masters, cfgMaster],
+        };
+      });
+      toast.success("App preferences saved");
     },
-    [appPrefs, masters, uid, workspaceId],
+    [commit, workspaceId],
   );
 
   const saveStaffMember: ERPContextValue["saveStaffMember"] = useCallback(
     async (member) => {
-      if (!workspaceId || !uid) return;
-      const db = getFirebaseDb();
       const staffUid = member.uid
         .trim()
         .replace(/[^a-zA-Z0-9_-]/g, "_")
         .slice(0, 128);
-      const existingStaff = staff.find((s) => s.uid === staffUid);
-      const batch = writeBatch(db);
-      batch.set(doc(db, "workspaces", workspaceId, "staff", staffUid), {
-        uid: staffUid,
-        workspaceId,
-        email: member.email.trim().slice(0, 200),
-        displayName: member.displayName.trim().slice(0, 120),
-        role: member.role,
-        active: member.active,
-        ...(member.department ? { department: member.department.slice(0, 80) } : {}),
-        createdBy: existingStaff?.createdBy ?? uid,
-        createdAt: existingStaff?.createdAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const nowIso = new Date().toISOString();
+      commit((prev) => {
+        const existingStaff = prev.staff.find((s) => s.uid === staffUid);
+        const rec: StaffMember = {
+          uid: staffUid,
+          workspaceId,
+          email: member.email.trim().slice(0, 200),
+          displayName: member.displayName.trim().slice(0, 120),
+          role: member.role,
+          active: member.active,
+          ...(member.department ? { department: member.department.slice(0, 80) } : {}),
+          createdBy: existingStaff?.createdBy ?? LOCAL_OWNER_ID,
+          createdAt: existingStaff?.createdAt ?? nowIso,
+          updatedAt: nowIso,
+        };
+        return {
+          ...prev,
+          staff: existingStaff
+            ? prev.staff.map((s) => (s.uid === staffUid ? rec : s))
+            : [...prev.staff, rec],
+          operations: [
+            makeAuditOp(
+              "STAFF_UPDATE",
+              `Staff ${member.displayName} (${member.role})`,
+              workspaceId,
+            ),
+            ...prev.operations,
+          ].slice(0, 500),
+        };
       });
-      appendAudit(batch, "STAFF_UPDATE", `Staff ${member.displayName} (${member.role})`);
-      try {
-        await batch.commit();
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          OperationType.WRITE,
-          `workspaces/${workspaceId}/staff/${staffUid}`,
-        );
-      }
     },
-    [staff, uid, user?.email, workspaceId],
+    [commit, workspaceId],
   );
 
   const deleteStaffMember = useCallback(
     async (staffUid: string) => {
-      if (!workspaceId) return;
-      const db = getFirebaseDb();
-      const batch = writeBatch(db);
-      batch.delete(doc(db, "workspaces", workspaceId, "staff", staffUid));
-      appendAudit(batch, "STAFF_DELETE", `Removed staff ${staffUid}`);
-      try {
-        await batch.commit();
-      } catch (err) {
-        handleFirestoreError(
-          err,
-          OperationType.DELETE,
-          `workspaces/${workspaceId}/staff/${staffUid}`,
-        );
-      }
+      commit((prev) => ({
+        ...prev,
+        staff: prev.staff.filter((s) => s.uid !== staffUid),
+        operations: [
+          makeAuditOp("STAFF_DELETE", `Removed staff ${staffUid}`, workspaceId),
+          ...prev.operations,
+        ].slice(0, 500),
+      }));
     },
-    [uid, user?.email, workspaceId],
+    [commit, workspaceId],
   );
 
   const loadSampleMillData = useCallback(async () => {
-    if (!workspaceId || !uid) return;
-    const db = getFirebaseDb();
-    const batch = writeBatch(db);
-    for (const sm of SAMPLE_MASTERS) {
-      batch.set(doc(db, "workspaces", workspaceId, "masters", sm.id), {
+    const nowIso = new Date().toISOString();
+    commit((prev) => {
+      const sampleMasters: MasterRecord[] = SAMPLE_MASTERS.map((sm) => ({
         id: sm.id,
         workspaceId,
-        ownerId: uid,
+        ownerId: LOCAL_OWNER_ID,
         masterType: sm.masterType,
         code: sm.code,
         name: sm.name,
         active: true,
         ...(sm.subType ? { subType: sm.subType } : {}),
         details: sm.details,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    const beamId = "beam_sample_01";
-    batch.set(doc(db, "workspaces", workspaceId, "beams", beamId), {
-      id: beamId,
-      workspaceId,
-      ownerId: uid,
-      beamNumber: "BM-1001",
-      beamDate: todayISO(),
-      status: "Running",
-      initialMeter: 3500,
-      currentMeter: 2940,
-      netWeight: 420,
-      machineNumber: "LM-01",
-      godown: "Main Godown",
-      details: {
-        beamQuality: "60x60 Cotton Cambric",
-        yarnType: "Combed Cotton",
-        yarnCount: "60s",
-        totalEnds: 4048,
-      },
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }));
+      const masterMap = new Map(prev.masters.map((m) => [m.id, m]));
+      for (const sm of sampleMasters) masterMap.set(sm.id, sm);
+
+      const beamSample: BeamRecord = {
+        id: "beam_sample_01",
+        workspaceId,
+        ownerId: LOCAL_OWNER_ID,
+        beamNumber: "BM-1001",
+        beamDate: todayISO(),
+        status: "Running",
+        initialMeter: 3500,
+        currentMeter: 2940,
+        netWeight: 420,
+        machineNumber: "LM-01",
+        godown: "Main Godown",
+        details: {
+          beamQuality: "60x60 Cotton Cambric",
+          yarnType: "Combed Cotton",
+          yarnCount: "60s",
+          totalEnds: 4048,
+        },
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const takaSample: TakaRecord = {
+        id: "taka_sample_01",
+        workspaceId,
+        ownerId: LOCAL_OWNER_ID,
+        takaNumber: "TK-0001",
+        takaDate: todayISO(),
+        status: "In Stock",
+        meter: 120,
+        netWeight: 11.76,
+        averageWet: 98,
+        machineNumber: "LM-01",
+        beamNumber: "BM-1001",
+        quality: "60x60 92x88",
+        godown: "Main Godown",
+        details: {
+          design: "Plain Weave",
+          colour: "Grey (RFD)",
+          grossWeight: 12.1,
+          tareWeight: 0.34,
+          fabricType: "Cotton Cambric",
+        },
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      return {
+        ...prev,
+        masters: [...masterMap.values()],
+        beams: prev.beams.some((b) => b.id === beamSample.id)
+          ? prev.beams
+          : [...prev.beams, beamSample],
+        takas: prev.takas.some((t) => t.id === takaSample.id)
+          ? prev.takas
+          : [...prev.takas, takaSample],
+        operations: [
+          makeAuditOp(
+            "SAMPLE_MILL_LOAD",
+            "Loaded baseline textile mill masters, beam & taka",
+            workspaceId,
+          ),
+          ...prev.operations,
+        ].slice(0, 500),
+      };
     });
-    const takaId = "taka_sample_01";
-    batch.set(doc(db, "workspaces", workspaceId, "takas", takaId), {
-      id: takaId,
-      workspaceId,
-      ownerId: uid,
-      takaNumber: "TK-0001",
-      takaDate: todayISO(),
-      status: "In Stock",
-      meter: 120,
-      netWeight: 11.76,
-      averageWet: 98,
-      machineNumber: "LM-01",
-      beamNumber: "BM-1001",
-      quality: "60x60 92x88",
-      godown: "Main Godown",
-      details: {
-        design: "Plain Weave",
-        colour: "Grey (RFD)",
-        grossWeight: 12.1,
-        tareWeight: 0.34,
-        fabricType: "Cotton Cambric",
-      },
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    appendAudit(batch, "SAMPLE_MILL_LOAD", "Loaded baseline textile mill masters, beam & taka");
-    try {
-      await batch.commit();
-      toast.success("Sample textile mill masters & loom data loaded");
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `workspaces/${workspaceId}`);
-    }
-  }, [uid, user?.email, workspaceId]);
+    toast.success("Sample textile mill masters & loom data loaded");
+  }, [commit, workspaceId]);
 
   const restoreSnapshot: ERPContextValue["restoreSnapshot"] = useCallback(
     async (snapshot) => {
-      if (!workspaceId || !uid) return;
-      const db = getFirebaseDb();
-      const batch = writeBatch(db);
+      const nowIso = new Date().toISOString();
       let count = 0;
-
-      for (const m of (snapshot.masters ?? []).slice(0, 100)) {
-        const id = m.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
-        batch.set(doc(db, "workspaces", workspaceId, "masters", id), {
-          ...m,
-          id,
-          workspaceId,
-          ownerId: uid,
-          details: sanitizeDetails(m.details ?? {}),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        count++;
-      }
-      for (const b of (snapshot.beams ?? []).slice(0, 100)) {
-        const id = b.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
-        batch.set(doc(db, "workspaces", workspaceId, "beams", id), {
-          ...b,
-          id,
-          workspaceId,
-          ownerId: uid,
-          details: sanitizeDetails(b.details ?? {}),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        count++;
-      }
-      for (const t of (snapshot.takas ?? []).slice(0, 100)) {
-        const id = t.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
-        batch.set(doc(db, "workspaces", workspaceId, "takas", id), {
-          ...t,
-          id,
-          workspaceId,
-          ownerId: uid,
-          details: sanitizeDetails(t.details ?? {}),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        count++;
-      }
-      appendAudit(batch, "BACKUP_RESTORE", `Restored ${count} records from JSON snapshot`);
-      try {
-        await batch.commit();
-        toast.success(`Restored ${count} records`);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `workspaces/${workspaceId}`);
-      }
+      commit((prev) => {
+        const masterMap = new Map(prev.masters.map((m) => [m.id, m]));
+        for (const m of (snapshot.masters ?? []).slice(0, 200)) {
+          const id = m.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
+          masterMap.set(id, { ...m, id, workspaceId, ownerId: LOCAL_OWNER_ID, updatedAt: nowIso });
+          count++;
+        }
+        const beamMap = new Map(prev.beams.map((b) => [b.id, b]));
+        for (const b of (snapshot.beams ?? []).slice(0, 200)) {
+          const id = b.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
+          beamMap.set(id, { ...b, id, workspaceId, ownerId: LOCAL_OWNER_ID, updatedAt: nowIso });
+          count++;
+        }
+        const takaMap = new Map(prev.takas.map((t) => [t.id, t]));
+        for (const t of (snapshot.takas ?? []).slice(0, 200)) {
+          const id = t.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
+          takaMap.set(id, { ...t, id, workspaceId, ownerId: LOCAL_OWNER_ID, updatedAt: nowIso });
+          count++;
+        }
+        const voucherMap = new Map(prev.vouchers.map((v) => [v.id, v]));
+        for (const v of (snapshot.vouchers ?? []).slice(0, 200)) {
+          const id = v.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
+          voucherMap.set(id, { ...v, id, workspaceId, ownerId: LOCAL_OWNER_ID, updatedAt: nowIso });
+          count++;
+        }
+        const opMap = new Map(prev.operations.map((o) => [o.id, o]));
+        for (const o of (snapshot.operations ?? []).slice(0, 200)) {
+          const id = o.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
+          opMap.set(id, { ...o, id, workspaceId, ownerId: LOCAL_OWNER_ID, updatedAt: nowIso });
+          count++;
+        }
+        return {
+          ...prev,
+          masters: [...masterMap.values()],
+          beams: [...beamMap.values()],
+          takas: [...takaMap.values()],
+          vouchers: [...voucherMap.values()],
+          operations: [
+            makeAuditOp(
+              "BACKUP_RESTORE",
+              `Restored ${count} records from JSON snapshot`,
+              workspaceId,
+            ),
+            ...opMap.values(),
+          ].slice(0, 500),
+        };
+      });
+      toast.success(`Restored ${count} records`);
     },
-    [uid, user?.email, workspaceId],
+    [commit, workspaceId],
   );
 
   const value: ERPContextValue = {
-    authReady,
-    user,
     workspace,
     loading,
     staff,
@@ -1651,13 +1534,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     operations,
     itemStockMap,
     appPrefs,
-    loginWithGoogle,
-    logoutUser,
     nextVoucherNumber,
     saveMaster,
     deleteMaster,
     saveVoucher,
     cancelVoucher,
+    updateVoucherInterestStatus,
     saveBeam,
     deleteBeam,
     saveTaka,

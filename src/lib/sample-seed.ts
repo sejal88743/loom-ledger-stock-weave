@@ -141,20 +141,6 @@ export const SAMPLE_MASTERS: Array<{
     },
   },
   {
-    id: "m_godown_main",
-    masterType: "godown",
-    code: "GDN-01",
-    name: "Main Godown",
-    details: { location: "Unit 1 Shed A", capacity: "50,000 Mtr" },
-  },
-  {
-    id: "m_godown_grey",
-    masterType: "godown",
-    code: "GDN-02",
-    name: "Grey Dispatch Godown",
-    details: { location: "Unit 2 Ground Floor", capacity: "35,000 Mtr" },
-  },
-  {
     id: "m_loom_1",
     masterType: "loom",
     code: "LM-01",

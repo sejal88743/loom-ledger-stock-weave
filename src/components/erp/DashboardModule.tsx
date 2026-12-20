@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -24,33 +24,36 @@ import type { MenuModuleId } from "@/types/erp";
 type DatePreset =
   "today" | "yesterday" | "this_week" | "this_month" | "prev_month" | "fy" | "custom";
 
-function getDateRange(preset: DatePreset, customFrom: string, customTo: string) {
-  const now = new Date();
+function getDateRange(preset: DatePreset, customFrom: string, customTo: string, todayIso: string) {
+  if (!todayIso) {
+    return { from: customFrom || "2026-04-01", to: customTo || "2027-03-31" };
+  }
+  const now = new Date(`${todayIso}T00:00:00Z`);
   const iso = (d: Date) => d.toISOString().slice(0, 10);
-  const today = iso(now);
+  const today = todayIso;
 
   if (preset === "today") return { from: today, to: today };
   if (preset === "yesterday") {
     const y = new Date(now);
-    y.setDate(y.getDate() - 1);
+    y.setUTCDate(y.getUTCDate() - 1);
     const ys = iso(y);
     return { from: ys, to: ys };
   }
   if (preset === "this_week") {
     const start = new Date(now);
-    start.setDate(start.getDate() - start.getDay());
+    start.setUTCDate(start.getUTCDate() - start.getUTCDay());
     return { from: iso(start), to: today };
   }
   if (preset === "this_month") {
     return { from: `${today.slice(0, 7)}-01`, to: today };
   }
   if (preset === "prev_month") {
-    const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const end = new Date(now.getFullYear(), now.getMonth(), 0);
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+    const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
     return { from: iso(start), to: iso(end) };
   }
   if (preset === "fy") {
-    const fyStartYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const fyStartYear = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
     return { from: `${fyStartYear}-04-01`, to: `${fyStartYear + 1}-03-31` };
   }
   return { from: customFrom || "2000-01-01", to: customTo || "2099-12-31" };
@@ -64,9 +67,11 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
   const { masters, vouchers, beams, takas, stockLedger, ledgerEntries, operations, itemStockMap } =
     useERP();
 
+  const [mounted, setMounted] = useState(false);
+  const [today, setToday] = useState("");
   const [preset, setPreset] = useState<DatePreset>("fy");
   const [customFrom, setCustomFrom] = useState("2026-04-01");
-  const [customTo, setCustomTo] = useState(new Date().toISOString().slice(0, 10));
+  const [customTo, setCustomTo] = useState("");
   const [chartTab, setChartTab] = useState<"trade" | "cash_pl" | "prod_stock" | "top_parties">(
     "trade",
   );
@@ -74,13 +79,19 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
     "purchases" | "sales" | "challans" | "receipts" | "payments" | "production" | "stock"
   >("sales");
 
+  useEffect(() => {
+    const isoToday = new Date().toISOString().slice(0, 10);
+    setToday(isoToday);
+    setCustomTo(isoToday);
+    setMounted(true);
+  }, []);
+
   const range = useMemo(
-    () => getDateRange(preset, customFrom, customTo),
-    [preset, customFrom, customTo],
+    () => getDateRange(preset, customFrom, customTo, today),
+    [preset, customFrom, customTo, today],
   );
 
-  const today = new Date().toISOString().slice(0, 10);
-  const monthPrefix = today.slice(0, 7);
+  const monthPrefix = today ? today.slice(0, 7) : "";
 
   const activeVouchers = useMemo(
     () => vouchers.filter((v) => v.status !== "cancelled" && v.status !== "draft"),
@@ -463,7 +474,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
       ref: sl.voucherNumber,
       party: sl.itemName,
       amount: sl.stockIn > 0 ? `+${sl.stockIn}` : `-${sl.stockOut}`,
-      status: sl.godown,
+      status: sl.voucherType,
     }));
   }, [activeVouchers, activityTab, operations, stockLedger]);
 
@@ -522,9 +533,6 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
           </Button>
           <Button size="sm" variant="outline" onClick={() => onNavigate("challan")}>
             + Challan
-          </Button>
-          <Button size="sm" onClick={() => onNavigate("sales")}>
-            + Sales Bill
           </Button>
         </div>
       </div>
@@ -804,7 +812,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
 
         {chartTab === "trade" && (
           <div className="h-72 w-full">
-            {monthlySeries.length === 0 ? (
+            {!mounted || monthlySeries.length === 0 ? (
               <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
                 Post Purchase or Sales vouchers to visualize Sales vs Purchase trends.
               </div>
@@ -827,7 +835,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
 
         {chartTab === "cash_pl" && (
           <div className="h-72 w-full">
-            {monthlySeries.length === 0 ? (
+            {!mounted || monthlySeries.length === 0 ? (
               <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
                 Record Receipts, Payments, and Vouchers to inspect Cash Flow.
               </div>
@@ -868,7 +876,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
 
         {chartTab === "prod_stock" && (
           <div className="h-72 w-full">
-            {prodTrendSeries.length === 0 ? (
+            {!mounted || prodTrendSeries.length === 0 ? (
               <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
                 Log Production runs or Stock movements to visualize output & inventory flow.
               </div>
@@ -929,7 +937,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
               <h3 className="text-xs font-semibold text-muted-foreground mb-2">
                 Item-wise Sales Mix
               </h3>
-              {itemSalesPie.length === 0 ? (
+              {!mounted || itemSalesPie.length === 0 ? (
                 <p className="text-xs text-muted-foreground">No item sales data yet.</p>
               ) : (
                 <ResponsiveContainer width="100%" height="100%">
@@ -988,7 +996,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
                 <th className="py-2 pr-3 font-medium">Voucher / Ref</th>
                 <th className="py-2 pr-3 font-medium">Party / Item / Machine</th>
                 <th className="py-2 pr-3 text-right font-medium">Amount / Qty</th>
-                <th className="py-2 text-right font-medium">Status / Godown</th>
+                <th className="py-2 text-right font-medium">Status</th>
               </tr>
             </thead>
             <tbody>
