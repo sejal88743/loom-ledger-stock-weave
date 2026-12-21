@@ -122,6 +122,7 @@ export interface AppPreferences {
   logoDataUrl: string;
   primaryColor: string;
   challanAccentColor: string;
+  darkMode: boolean;
   compactMode: boolean;
   challanCopiesPerA4: 1 | 2;
   defaultInvoiceLayout: "A4" | "HalfA4" | "Thermal";

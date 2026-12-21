@@ -1023,6 +1023,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   logoDataUrl: "",
   primaryColor: "#1d4ed8",
   challanAccentColor: "#1d4ed8",
+  darkMode: false,
   compactMode: false,
   challanCopiesPerA4: 2,
   defaultInvoiceLayout: "A4",
@@ -1089,6 +1090,7 @@ export function mergeAppPreferences(raw?: Record<string, unknown> | null): AppPr
       /^#[0-9a-fA-F]{6}$/.test(src["challanAccentColor"])
         ? src["challanAccentColor"]
         : DEFAULT_APP_PREFERENCES.challanAccentColor,
+    darkMode: boolOr(src["darkMode"], DEFAULT_APP_PREFERENCES.darkMode),
     compactMode: boolOr(src["compactMode"], DEFAULT_APP_PREFERENCES.compactMode),
     challanCopiesPerA4: src["challanCopiesPerA4"] === 1 ? 1 : 2,
     defaultInvoiceLayout,

@@ -372,6 +372,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const realtimeChannelRef = useRef<ReturnType<typeof subscribeWorkspaceRealtime>>(null);
   const connectingUidRef = useRef<string | null>(null);
   const lastSyncToastAtRef = useRef(0);
+  const refreshingRemoteRef = useRef(false);
+  const realtimeDroppedRef = useRef(false);
 
   const [cloudSync, setCloudSync] = useState<ERPContextValue["cloudSync"]>(() => ({
     configured: isSupabaseConfigured(),
@@ -390,13 +392,25 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [state]);
 
   const applyRemoteRealtimeEvent = useCallback((payload: SupabaseRealtimePayload) => {
+    const toMs = (v: unknown): number => {
+      if (typeof v === "string" && v.trim()) {
+        const t = Date.parse(v);
+        return Number.isFinite(t) ? t : 0;
+      }
+      return 0;
+    };
+
     setState((prev) => {
       let next: LocalDBState = prev;
       const { table, eventType, newRow, oldRow } = payload;
 
-      const upsertById = <T extends { id: string }>(arr: T[], rec: T): T[] => {
+      const upsertById = <T extends { id: string; updatedAt?: unknown }>(arr: T[], rec: T): T[] => {
         const idx = arr.findIndex((x) => x.id === rec.id);
         if (idx === -1) return [rec, ...arr];
+        const existing = arr[idx]!;
+        const inMs = toMs(rec.updatedAt);
+        const curMs = toMs(existing.updatedAt);
+        if (inMs > 0 && curMs > 0 && inMs < curMs) return arr;
         const copy = [...arr];
         copy[idx] = rec;
         return copy;
@@ -404,10 +418,14 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (table === "workspaces" && newRow && eventType !== "DELETE") {
         const mapped = mapWorkspaceRow(newRow);
-        const validActive = prev.companies.some((c) => c.id === mapped.activeCompanyId)
-          ? mapped.activeCompanyId
-          : prev.activeCompanyId;
-        next = { ...prev, workspace: mapped.workspace, activeCompanyId: validActive };
+        const inMs = toMs(mapped.workspace.updatedAt);
+        const curMs = toMs(prev.workspace.updatedAt);
+        if (inMs === 0 || curMs === 0 || inMs >= curMs) {
+          const validActive = prev.companies.some((c) => c.id === mapped.activeCompanyId)
+            ? mapped.activeCompanyId
+            : prev.activeCompanyId;
+          next = { ...prev, workspace: mapped.workspace, activeCompanyId: validActive };
+        }
       } else if (table === "companies") {
         if (eventType === "DELETE" && oldRow?.["id"]) {
           const delId = String(oldRow["id"]);
@@ -430,9 +448,17 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } else if (newRow) {
           const rec = mapStaffRow(newRow);
           const idx = prev.staff.findIndex((s) => s.uid === rec.uid);
-          const nextStaff =
-            idx === -1 ? [...prev.staff, rec] : prev.staff.map((s, i) => (i === idx ? rec : s));
-          next = { ...prev, staff: nextStaff };
+          if (idx === -1) {
+            next = { ...prev, staff: [...prev.staff, rec] };
+          } else {
+            const existing = prev.staff[idx]!;
+            const inMs = toMs(rec.updatedAt);
+            const curMs = toMs(existing.updatedAt);
+            if (inMs === 0 || curMs === 0 || inMs >= curMs) {
+              const nextStaff = prev.staff.map((s, i) => (i === idx ? rec : s));
+              next = { ...prev, staff: nextStaff };
+            }
+          }
         }
       } else if (table === "masters") {
         if (eventType === "DELETE" && oldRow?.["id"]) {
@@ -502,6 +528,28 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCloudSync((prev) => ({ ...prev, lastSyncedAt: new Date().toISOString() }));
   }, []);
 
+  const refreshRemoteSilently = useCallback(async () => {
+    if (!cloudMetaRef.current.connected || refreshingRemoteRef.current) return;
+    refreshingRemoteRef.current = true;
+    try {
+      const remote = await loadWorkspaceBundle(cloudMetaRef.current.workspaceId);
+      if (remote) {
+        stateRef.current = remote;
+        setState(remote);
+        persistLocalState(remote);
+        setCloudSync((prev) => ({
+          ...prev,
+          lastSyncedAt: new Date().toISOString(),
+          error: null,
+        }));
+      }
+    } catch {
+      // Keep current state intact if background refresh fails temporarily
+    } finally {
+      refreshingRemoteRef.current = false;
+    }
+  }, []);
+
   const connectSupabaseSession = useCallback(
     async (userId: string, userEmail: string | null, accessToken?: string | null) => {
       const supabase = getSupabaseClient();
@@ -546,9 +594,16 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           wsMeta.workspaceId,
           applyRemoteRealtimeEvent,
           (status) => {
+            const isLive = status === "SUBSCRIBED";
+            if (!isLive) {
+              realtimeDroppedRef.current = true;
+            } else if (realtimeDroppedRef.current) {
+              realtimeDroppedRef.current = false;
+              void refreshRemoteSilently();
+            }
             setCloudSync((prev) => ({
               ...prev,
-              realtimeLive: status === "SUBSCRIBED",
+              realtimeLive: isLive,
             }));
           },
         );
@@ -580,7 +635,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
     },
-    [applyRemoteRealtimeEvent],
+    [applyRemoteRealtimeEvent, refreshRemoteSilently],
   );
 
   useEffect(() => {
@@ -684,8 +739,19 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
     }
 
+    const handleOnlineOrVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      if (cloudMetaRef.current.connected) {
+        void refreshRemoteSilently();
+      }
+    };
+    window.addEventListener("online", handleOnlineOrVisible);
+    document.addEventListener("visibilitychange", handleOnlineOrVisible);
+
     return () => {
       active = false;
+      window.removeEventListener("online", handleOnlineOrVisible);
+      document.removeEventListener("visibilitychange", handleOnlineOrVisible);
       authUnsub?.();
       const supabase = getSupabaseClient();
       if (supabase && realtimeChannelRef.current) {
@@ -693,7 +759,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         realtimeChannelRef.current = null;
       }
     };
-  }, [connectSupabaseSession]);
+  }, [connectSupabaseSession, refreshRemoteSilently]);
 
   const signInSupabase = useCallback(async (email: string, password: string) => {
     const supabase = getSupabaseClient();
@@ -1024,8 +1090,16 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Ignore storage restrictions
       }
     }
+    if (typeof appPrefs.darkMode === "boolean") {
+      root.classList.toggle("dark", appPrefs.darkMode);
+      try {
+        window.localStorage.setItem("ll_theme", appPrefs.darkMode ? "dark" : "light");
+      } catch {
+        // Ignore storage restrictions
+      }
+    }
     root.dataset["compact"] = appPrefs.compactMode ? "true" : "false";
-  }, [appPrefs.primaryColor, appPrefs.compactMode]);
+  }, [appPrefs.primaryColor, appPrefs.darkMode, appPrefs.compactMode]);
 
   const nextVoucherNumber = useCallback(
     (prefix: string, voucherType?: string) => {

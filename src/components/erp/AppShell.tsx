@@ -400,6 +400,7 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
     runCloudDiagnostics,
     allVouchers,
     appPrefs,
+    updateAppPrefs,
     loadSampleMillData,
     masters,
   } = useERP();
@@ -514,24 +515,22 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
   const defaultCompanyId = companies[0]?.id ?? activeCompanyId;
 
   useEffect(() => {
-    const saved = typeof window !== "undefined" ? localStorage.getItem("ll_theme") : null;
-    if (saved === "dark") {
-      document.documentElement.classList.add("dark");
-      setDark(true);
-    }
-    document.documentElement.setAttribute("data-compact", "true");
-  }, []);
+    const isDark = Boolean(appPrefs.darkMode);
+    document.documentElement.classList.toggle("dark", isDark);
+    setDark(isDark);
+    document.documentElement.setAttribute("data-compact", appPrefs.compactMode ? "true" : "false");
+  }, [appPrefs.darkMode, appPrefs.compactMode]);
 
   const toggleTheme = () => {
     const next = !dark;
     setDark(next);
-    if (next) {
-      document.documentElement.classList.add("dark");
-      localStorage.setItem("ll_theme", "dark");
-    } else {
-      document.documentElement.classList.remove("dark");
-      localStorage.setItem("ll_theme", "light");
+    document.documentElement.classList.toggle("dark", next);
+    try {
+      localStorage.setItem("ll_theme", next ? "dark" : "light");
+    } catch {
+      // Ignore storage restrictions
     }
+    void updateAppPrefs({ darkMode: next });
   };
 
   const toggleGroup = (key: string) => {

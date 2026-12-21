@@ -101,6 +101,7 @@ export const ToolsAdminModule: React.FC<{
     operations,
     itemStockMap,
     appPrefs,
+    cloudSync,
     updateWorkspaceSettings,
     updateAppPrefs,
     saveStaffMember,
@@ -175,11 +176,6 @@ export const ToolsAdminModule: React.FC<{
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [scanStatus, setScanStatus] = useState<ScanServiceStatus | null>(null);
   const [scanStatusError, setScanStatusError] = useState("");
-  const [isDarkTheme, setIsDarkTheme] = useState(false);
-
-  useEffect(() => {
-    setIsDarkTheme(document.documentElement.classList.contains("dark"));
-  }, []);
 
   // Staff RBAC form
   const [staffUid, setStaffUid] = useState("");
@@ -1201,13 +1197,12 @@ export const ToolsAdminModule: React.FC<{
     };
 
     const toggleDarkTheme = (nextDark: boolean) => {
-      setIsDarkTheme(nextDark);
-      if (nextDark) {
-        document.documentElement.classList.add("dark");
-        localStorage.setItem("ll_theme", "dark");
-      } else {
-        document.documentElement.classList.remove("dark");
-        localStorage.setItem("ll_theme", "light");
+      setPrefsForm((p) => ({ ...p, darkMode: nextDark }));
+      document.documentElement.classList.toggle("dark", nextDark);
+      try {
+        localStorage.setItem("ll_theme", nextDark ? "dark" : "light");
+      } catch {
+        // Ignore storage restrictions
       }
     };
 
@@ -1233,6 +1228,31 @@ export const ToolsAdminModule: React.FC<{
 
     return (
       <div className="space-y-6">
+        <div
+          className={`rounded-lg border px-4 py-3 text-xs space-y-1 ${
+            cloudSync.error
+              ? "border-red-300 bg-red-50/70 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200"
+              : cloudSync.connected
+                ? "border-emerald-300 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200"
+                : "border-amber-300 bg-amber-50/70 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+          }`}
+        >
+          <div className="font-semibold">
+            {cloudSync.error
+              ? `Supabase Sync Error: ${cloudSync.error}`
+              : cloudSync.connected
+                ? `Settings sync live to Supabase (${cloudSync.projectHost})`
+                : "Not signed in to Supabase — Settings currently saving to local browser cache only"}
+          </div>
+          <p className="text-[11px] opacity-90">
+            Company &amp; ERP Policies → <code className="font-mono">workspaces</code> +{" "}
+            <code className="font-mono">companies</code> · Logo, Colors, Dark Mode, Print, Gemini
+            Model &amp; Modules → <code className="font-mono">workspaces.app_preferences</code> +{" "}
+            <code className="font-mono">masters (app_config_master)</code> · Staff Access →{" "}
+            <code className="font-mono">staff_members</code>.
+          </p>
+        </div>
+
         <form onSubmit={saveSettings} className="rounded-lg border bg-card p-4 space-y-4 text-xs">
           <h2 className="text-sm font-semibold border-b pb-2">
             Company Profile, GST & ERP Policies
@@ -1488,7 +1508,7 @@ export const ToolsAdminModule: React.FC<{
                     <label className="inline-flex items-center gap-2">
                       <input
                         type="checkbox"
-                        checked={isDarkTheme}
+                        checked={prefsForm.darkMode}
                         onChange={(e) => toggleDarkTheme(e.target.checked)}
                       />
                       Dark Mode UI
