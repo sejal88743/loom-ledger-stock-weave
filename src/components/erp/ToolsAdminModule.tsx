@@ -1212,18 +1212,22 @@ export const ToolsAdminModule: React.FC<{
         toast.error("Staff UID, Email, and Display Name are required");
         return;
       }
-      await saveStaffMember({
-        uid: staffUid.trim(),
-        email: staffEmail.trim(),
-        displayName: staffName.trim(),
-        role: staffRole,
-        active: true,
-        department: staffDept,
-      });
-      toast.success("Staff access updated");
-      setStaffUid("");
-      setStaffEmail("");
-      setStaffName("");
+      try {
+        await saveStaffMember({
+          uid: staffUid.trim(),
+          email: staffEmail.trim(),
+          displayName: staffName.trim(),
+          role: staffRole,
+          active: true,
+          department: staffDept,
+        });
+        toast.success("Staff access updated");
+        setStaffUid("");
+        setStaffEmail("");
+        setStaffName("");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Failed to save staff access");
+      }
     };
 
     return (
@@ -1237,12 +1241,23 @@ export const ToolsAdminModule: React.FC<{
                 : "border-amber-300 bg-amber-50/70 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
           }`}
         >
-          <div className="font-semibold">
-            {cloudSync.error
-              ? `Supabase Sync Error: ${cloudSync.error}`
-              : cloudSync.connected
-                ? `Settings sync live to Supabase (${cloudSync.projectHost})`
-                : "Not signed in to Supabase — Settings currently saving to local browser cache only"}
+          <div className="font-semibold flex items-center gap-2">
+            <span
+              className={`inline-flex h-2.5 w-2.5 rounded-full shrink-0 ${
+                cloudSync.connected ? "bg-red-600" : "bg-slate-400/70"
+              }`}
+            />
+            <span>
+              {cloudSync.error
+                ? `Supabase Sync Error: ${cloudSync.error}`
+                : cloudSync.connected
+                  ? cloudSync.pendingCount > 0
+                    ? `Syncing ${cloudSync.pendingCount} pending change(s) to Supabase (${cloudSync.projectHost})`
+                    : cloudSync.realtimeLive
+                      ? `Connected to Supabase — Red dot ON · Live across all devices (${cloudSync.projectHost})`
+                      : `Connected to Supabase — reconnecting real-time channel (${cloudSync.projectHost})`
+                  : "Not connected to Supabase — Open Sync to connect directly"}
+            </span>
           </div>
           <p className="text-[11px] opacity-90">
             Company &amp; ERP Policies → <code className="font-mono">workspaces</code> +{" "}
@@ -1943,7 +1958,11 @@ export const ToolsAdminModule: React.FC<{
                         variant="ghost"
                         size="icon"
                         className="h-7 w-7 text-destructive"
-                        onClick={() => void deleteStaffMember(s.uid)}
+                        onClick={() =>
+                          void deleteStaffMember(s.uid).catch((err) =>
+                            toast.error(err instanceof Error ? err.message : "Delete failed"),
+                          )
+                        }
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>

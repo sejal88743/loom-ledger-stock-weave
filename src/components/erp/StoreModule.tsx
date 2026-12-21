@@ -286,25 +286,29 @@ export const StoreModule: React.FC = () => {
       toast.error("Enter item name");
       return;
     }
-    await saveMaster({
-      ...(editingItemId ? { id: editingItemId } : {}),
-      masterType: "item",
-      subType: "store",
-      code: itemCode.trim() || `STR-${Date.now().toString().slice(-4)}`,
-      name: itemName.trim(),
-      active: true,
-      details: {
-        category: itemCat,
-        unit: itemUnit,
-        rack: itemRack.trim(),
-        supplier: itemSupplier.trim(),
-        openingStock: Number(itemOpening) || 0,
-        minStock: Number(itemMin) || 0,
-        rate: Number(itemRate) || 0,
-      },
-    });
-    toast.success(editingItemId ? "Store item updated" : "Store item added");
-    setItemModal(false);
+    try {
+      await saveMaster({
+        ...(editingItemId ? { id: editingItemId } : {}),
+        masterType: "item",
+        subType: "store",
+        code: itemCode.trim() || `STR-${Date.now().toString().slice(-4)}`,
+        name: itemName.trim(),
+        active: true,
+        details: {
+          category: itemCat,
+          unit: itemUnit,
+          rack: itemRack.trim(),
+          supplier: itemSupplier.trim(),
+          openingStock: Number(itemOpening) || 0,
+          minStock: Number(itemMin) || 0,
+          rate: Number(itemRate) || 0,
+        },
+      });
+      toast.success(editingItemId ? "Store item updated" : "Store item added");
+      setItemModal(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save store item");
+    }
   };
 
   const openTx = (type: StoreTxType, item?: StoreItemSummary) => {
@@ -345,40 +349,52 @@ export const StoreModule: React.FC = () => {
     }
     const rate = round2(Number(txRate) || 0);
     const total = round2(qty * rate);
-    await saveOperation({
-      opType: "document",
-      refNumber:
-        txRef.trim() ||
-        nextVoucherNumber(txType === "inward" ? "SIN" : txType === "issue" ? "SIS" : "SRT"),
-      opDate: txDate,
-      status: txType === "inward" ? "Inward" : txType === "issue" ? "Issued" : "Returned",
-      details: {
-        recordKind: "store_tx",
-        txType,
-        itemId: item.record.id,
-        itemCode: item.record.code,
-        itemName: item.record.name,
-        unit: item.unit,
-        qty,
-        rate,
-        total,
-        target: txTarget.trim(),
-        worker: txWorker.trim(),
-        note: txNote.trim(),
-      },
-    });
-    toast.success(`Store ${txType} saved`);
-    setTxModal(false);
+    try {
+      await saveOperation({
+        opType: "document",
+        refNumber:
+          txRef.trim() ||
+          nextVoucherNumber(txType === "inward" ? "SIN" : txType === "issue" ? "SIS" : "SRT"),
+        opDate: txDate,
+        status: txType === "inward" ? "Inward" : txType === "issue" ? "Issued" : "Returned",
+        details: {
+          recordKind: "store_tx",
+          txType,
+          itemId: item.record.id,
+          itemCode: item.record.code,
+          itemName: item.record.name,
+          unit: item.unit,
+          qty,
+          rate,
+          total,
+          target: txTarget.trim(),
+          worker: txWorker.trim(),
+          note: txNote.trim(),
+        },
+      });
+      toast.success(`Store ${txType} saved`);
+      setTxModal(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : `Failed to save store ${txType}`);
+    }
   };
 
   const handleDeleteItem = async (it: StoreItemSummary) => {
-    await deleteMaster(it.record.id);
-    toast.success("Store item deleted");
+    try {
+      await deleteMaster(it.record.id);
+      toast.success("Store item deleted");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to delete store item");
+    }
   };
 
   const handleDeleteTx = async (tx: StoreTxView) => {
-    await deleteOperation(tx.op.id);
-    toast.success("Entry deleted");
+    try {
+      await deleteOperation(tx.op.id);
+      toast.success("Entry deleted");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to delete entry");
+    }
   };
 
   const handleExportCsv = () => {

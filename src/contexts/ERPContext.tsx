@@ -21,7 +21,13 @@ import {
 } from "@/lib/erp-math";
 import { SAMPLE_MASTERS } from "@/lib/sample-seed";
 import {
-  findOrCreateUserWorkspace,
+  collectStateDiffOps,
+  countPendingSyncOps,
+  createEmptyPendingSyncOps,
+  DIRECT_OWNER_ID,
+  DIRECT_WORKSPACE_ID,
+  findOrCreateDirectWorkspace,
+  flushPendingOpsToSupabase,
   getSupabaseClient,
   getSupabasePublicUrlHost,
   isSupabaseConfigured,
@@ -36,14 +42,15 @@ import {
   mapTakaRow,
   mapVoucherRow,
   mapWorkspaceRow,
+  mergePendingSyncOps,
   pushFullWorkspaceBundle,
   runSupabaseDiagnostics,
-  setSupabaseRealtimeAuth,
   setSupabaseRuntimeConfig,
   subscribeWorkspaceRealtime,
-  syncStateDiffToSupabase,
+  type PendingSyncOps,
   type SupabaseDiagnosticsResult,
   type SupabaseRealtimePayload,
+  type SyncTableName,
 } from "@/lib/supabase-sync";
 import type {
   AppPreferences,
@@ -62,6 +69,8 @@ import type {
 } from "@/types/erp";
 
 const STORAGE_KEY = "loomledger_local_db_v1";
+const PENDING_SYNC_KEY = "loomledger_pending_sync_v1";
+const SYNC_BROADCAST_CHANNEL = "loomledger_sync_v1";
 const LOCAL_WORKSPACE_ID = "ws_local_main";
 const LOCAL_OWNER_ID = "local_owner";
 const DEFAULT_COMPANY_ID = "comp_main";
@@ -207,6 +216,39 @@ function persistLocalState(state: LocalDBState): void {
   }
 }
 
+function loadPendingSyncOps(): PendingSyncOps {
+  if (typeof window === "undefined") return createEmptyPendingSyncOps();
+  try {
+    const raw = window.localStorage.getItem(PENDING_SYNC_KEY);
+    if (!raw) return createEmptyPendingSyncOps();
+    const parsed = JSON.parse(raw) as Partial<PendingSyncOps>;
+    const empty = createEmptyPendingSyncOps(
+      typeof parsed.workspaceId === "string" ? parsed.workspaceId : "",
+    );
+    return mergePendingSyncOps(empty, {
+      ...empty,
+      workspaceDirty: Boolean(parsed.workspaceDirty),
+      upserts: { ...empty.upserts, ...(parsed.upserts ?? {}) },
+      deletes: { ...empty.deletes, ...(parsed.deletes ?? {}) },
+    });
+  } catch {
+    return createEmptyPendingSyncOps();
+  }
+}
+
+function persistPendingSyncOps(ops: PendingSyncOps): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (countPendingSyncOps(ops) === 0) {
+      window.localStorage.removeItem(PENDING_SYNC_KEY);
+    } else {
+      window.localStorage.setItem(PENDING_SYNC_KEY, JSON.stringify(ops));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 interface SaveVoucherInput {
   id?: string;
   voucherType: VoucherRecord["voucherType"];
@@ -248,15 +290,14 @@ interface ERPContextValue {
     connected: boolean;
     realtimeLive: boolean;
     syncing: boolean;
+    pendingCount: number;
     projectHost: string;
     userEmail: string | null;
     workspaceId: string | null;
     lastSyncedAt: string | null;
     error: string | null;
   };
-  signInSupabase: (email: string, password: string) => Promise<void>;
-  signUpSupabase: (email: string, password: string) => Promise<void>;
-  signOutSupabase: () => Promise<void>;
+  connectDirectSupabase: (manual?: boolean) => Promise<boolean>;
   syncNowWithSupabase: () => Promise<void>;
   pushLocalToSupabase: () => Promise<void>;
   runCloudDiagnostics: () => Promise<SupabaseDiagnosticsResult>;
@@ -369,17 +410,30 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     connected: false,
   });
   const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingOpsRef = useRef<PendingSyncOps>(createEmptyPendingSyncOps());
+  const pendingVersionsRef = useRef<Map<string, number>>(new Map());
+  const workspaceVersionRef = useRef(0);
   const realtimeChannelRef = useRef<ReturnType<typeof subscribeWorkspaceRealtime>>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryAttemptRef = useRef(0);
+  const fallbackPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const broadcastRef = useRef<BroadcastChannel | null>(null);
+  const pendingActiveCompanyIdRef = useRef<string | null>(null);
   const connectingUidRef = useRef<string | null>(null);
   const lastSyncToastAtRef = useRef(0);
   const refreshingRemoteRef = useRef(false);
   const realtimeDroppedRef = useRef(false);
+  const lastCloudErrorRef = useRef("");
+  const mountedRef = useRef(true);
 
   const [cloudSync, setCloudSync] = useState<ERPContextValue["cloudSync"]>(() => ({
     configured: isSupabaseConfigured(),
     connected: false,
     realtimeLive: false,
     syncing: false,
+    pendingCount: 0,
     projectHost: getSupabasePublicUrlHost(),
     userEmail: null,
     workspaceId: null,
@@ -391,152 +445,367 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     stateRef.current = state;
   }, [state]);
 
-  const applyRemoteRealtimeEvent = useCallback((payload: SupabaseRealtimePayload) => {
-    const toMs = (v: unknown): number => {
-      if (typeof v === "string" && v.trim()) {
-        const t = Date.parse(v);
-        return Number.isFinite(t) ? t : 0;
-      }
-      return 0;
-    };
+  const broadcastLocalUpdate = useCallback(() => {
+    try {
+      broadcastRef.current?.postMessage({ type: "state_updated", at: Date.now() });
+    } catch {
+      // Ignore closed channel
+    }
+  }, []);
 
-    setState((prev) => {
-      let next: LocalDBState = prev;
-      const { table, eventType, newRow, oldRow } = payload;
+  const updatePendingOps = useCallback((nextOps: PendingSyncOps) => {
+    pendingOpsRef.current = nextOps;
+    persistPendingSyncOps(nextOps);
+    const pendingCount = countPendingSyncOps(nextOps);
+    setCloudSync((prev) => (prev.pendingCount === pendingCount ? prev : { ...prev, pendingCount }));
+  }, []);
 
-      const upsertById = <T extends { id: string; updatedAt?: unknown }>(arr: T[], rec: T): T[] => {
-        const idx = arr.findIndex((x) => x.id === rec.id);
-        if (idx === -1) return [rec, ...arr];
-        const existing = arr[idx]!;
-        const inMs = toMs(rec.updatedAt);
-        const curMs = toMs(existing.updatedAt);
-        if (inMs > 0 && curMs > 0 && inMs < curMs) return arr;
-        const copy = [...arr];
-        copy[idx] = rec;
-        return copy;
+  const applyRemoteRealtimeEvent = useCallback(
+    (payload: SupabaseRealtimePayload) => {
+      const toMs = (v: unknown): number => {
+        if (typeof v === "string" && v.trim()) {
+          const t = Date.parse(v);
+          return Number.isFinite(t) ? t : 0;
+        }
+        return 0;
       };
 
-      if (table === "workspaces" && newRow && eventType !== "DELETE") {
-        const mapped = mapWorkspaceRow(newRow);
-        const inMs = toMs(mapped.workspace.updatedAt);
-        const curMs = toMs(prev.workspace.updatedAt);
-        if (inMs === 0 || curMs === 0 || inMs >= curMs) {
-          const validActive = prev.companies.some((c) => c.id === mapped.activeCompanyId)
-            ? mapped.activeCompanyId
-            : prev.activeCompanyId;
-          next = { ...prev, workspace: mapped.workspace, activeCompanyId: validActive };
-        }
-      } else if (table === "companies") {
-        if (eventType === "DELETE" && oldRow?.["id"]) {
-          const delId = String(oldRow["id"]);
-          const filtered = prev.companies.filter((c) => c.id !== delId);
-          if (filtered.length > 0) {
+      const pending = pendingOpsRef.current;
+
+      const isPendingDelete = (tbl: SyncTableName, id: string): boolean =>
+        pending.deletes[tbl].includes(id);
+
+      const isPendingUpsert = (tbl: SyncTableName, id: string): boolean =>
+        pending.upserts[tbl].includes(id);
+
+      let changed = false;
+      setState((prev) => {
+        let next: LocalDBState = prev;
+        const { table, eventType, newRow, oldRow } = payload;
+
+        const upsertById = <T extends { id: string; updatedAt?: unknown }>(
+          tbl: SyncTableName,
+          arr: T[],
+          rec: T,
+        ): T[] => {
+          if (isPendingDelete(tbl, rec.id)) return arr;
+          const idx = arr.findIndex((x) => x.id === rec.id);
+          if (idx === -1) return [rec, ...arr];
+          const existing = arr[idx]!;
+          const inMs = toMs(rec.updatedAt);
+          const curMs = toMs(existing.updatedAt);
+          if (isPendingUpsert(tbl, rec.id)) {
+            if (inMs === 0 || curMs === 0 || inMs <= curMs) return arr;
+          } else if (inMs > 0 && curMs > 0 && inMs < curMs) {
+            return arr;
+          }
+          const copy = [...arr];
+          copy[idx] = rec;
+          return copy;
+        };
+
+        if (table === "workspaces" && newRow && eventType !== "DELETE") {
+          const mapped = mapWorkspaceRow(newRow);
+          const inMs = toMs(mapped.workspace.updatedAt);
+          const curMs = toMs(prev.workspace.updatedAt);
+          const allowOverwrite = pending.workspaceDirty
+            ? inMs > 0 && curMs > 0 && inMs > curMs
+            : inMs === 0 || curMs === 0 || inMs >= curMs;
+          if (allowOverwrite) {
+            const hasCompany = prev.companies.some((c) => c.id === mapped.activeCompanyId);
+            if (!hasCompany && mapped.activeCompanyId) {
+              pendingActiveCompanyIdRef.current = mapped.activeCompanyId;
+            } else {
+              pendingActiveCompanyIdRef.current = null;
+            }
             next = {
               ...prev,
-              companies: filtered,
-              activeCompanyId:
-                prev.activeCompanyId === delId ? filtered[0]!.id : prev.activeCompanyId,
+              workspace: mapped.workspace,
+              activeCompanyId: hasCompany ? mapped.activeCompanyId : prev.activeCompanyId,
             };
           }
-        } else if (newRow) {
-          next = { ...prev, companies: upsertById(prev.companies, mapCompanyRow(newRow)) };
-        }
-      } else if (table === "staff_members") {
-        if (eventType === "DELETE" && oldRow?.["uid"]) {
-          const delUid = String(oldRow["uid"]);
-          next = { ...prev, staff: prev.staff.filter((s) => s.uid !== delUid) };
-        } else if (newRow) {
-          const rec = mapStaffRow(newRow);
-          const idx = prev.staff.findIndex((s) => s.uid === rec.uid);
-          if (idx === -1) {
-            next = { ...prev, staff: [...prev.staff, rec] };
-          } else {
-            const existing = prev.staff[idx]!;
-            const inMs = toMs(rec.updatedAt);
-            const curMs = toMs(existing.updatedAt);
-            if (inMs === 0 || curMs === 0 || inMs >= curMs) {
-              const nextStaff = prev.staff.map((s, i) => (i === idx ? rec : s));
-              next = { ...prev, staff: nextStaff };
+        } else if (table === "companies") {
+          if (eventType === "DELETE" && oldRow?.["id"]) {
+            const delId = String(oldRow["id"]);
+            if (!isPendingUpsert("companies", delId)) {
+              const filtered = prev.companies.filter((c) => c.id !== delId);
+              if (filtered.length > 0) {
+                next = {
+                  ...prev,
+                  companies: filtered,
+                  activeCompanyId:
+                    prev.activeCompanyId === delId ? filtered[0]!.id : prev.activeCompanyId,
+                };
+              }
+            }
+          } else if (newRow) {
+            const mappedCompany = mapCompanyRow(newRow);
+            const nextCompanies = upsertById("companies", prev.companies, mappedCompany);
+            const shouldActivatePending =
+              pendingActiveCompanyIdRef.current &&
+              mappedCompany.id === pendingActiveCompanyIdRef.current;
+            if (shouldActivatePending) pendingActiveCompanyIdRef.current = null;
+            next = {
+              ...prev,
+              companies: nextCompanies,
+              activeCompanyId: shouldActivatePending ? mappedCompany.id : prev.activeCompanyId,
+            };
+          }
+        } else if (table === "staff_members") {
+          if (eventType === "DELETE" && oldRow?.["uid"]) {
+            const delUid = String(oldRow["uid"]);
+            if (!isPendingUpsert("staff_members", delUid)) {
+              next = { ...prev, staff: prev.staff.filter((s) => s.uid !== delUid) };
+            }
+          } else if (newRow) {
+            const rec = mapStaffRow(newRow);
+            if (!isPendingDelete("staff_members", rec.uid)) {
+              const idx = prev.staff.findIndex((s) => s.uid === rec.uid);
+              if (idx === -1) {
+                next = { ...prev, staff: [...prev.staff, rec] };
+              } else {
+                const existing = prev.staff[idx]!;
+                const inMs = toMs(rec.updatedAt);
+                const curMs = toMs(existing.updatedAt);
+                const allow = isPendingUpsert("staff_members", rec.uid)
+                  ? inMs > 0 && curMs > 0 && inMs > curMs
+                  : inMs === 0 || curMs === 0 || inMs >= curMs;
+                if (allow) {
+                  const nextStaff = prev.staff.map((s, i) => (i === idx ? rec : s));
+                  next = { ...prev, staff: nextStaff };
+                }
+              }
             }
           }
+        } else if (table === "masters") {
+          if (eventType === "DELETE" && oldRow?.["id"]) {
+            const delId = String(oldRow["id"]);
+            if (!isPendingUpsert("masters", delId)) {
+              next = { ...prev, masters: prev.masters.filter((m) => m.id !== delId) };
+            }
+          } else if (newRow) {
+            next = { ...prev, masters: upsertById("masters", prev.masters, mapMasterRow(newRow)) };
+          }
+        } else if (table === "vouchers") {
+          if (eventType === "DELETE" && oldRow?.["id"]) {
+            const delId = String(oldRow["id"]);
+            if (!isPendingUpsert("vouchers", delId)) {
+              next = { ...prev, vouchers: prev.vouchers.filter((v) => v.id !== delId) };
+            }
+          } else if (newRow) {
+            next = {
+              ...prev,
+              vouchers: upsertById("vouchers", prev.vouchers, mapVoucherRow(newRow)),
+            };
+          }
+        } else if (table === "beams") {
+          if (eventType === "DELETE" && oldRow?.["id"]) {
+            const delId = String(oldRow["id"]);
+            if (!isPendingUpsert("beams", delId)) {
+              next = { ...prev, beams: prev.beams.filter((b) => b.id !== delId) };
+            }
+          } else if (newRow) {
+            next = { ...prev, beams: upsertById("beams", prev.beams, mapBeamRow(newRow)) };
+          }
+        } else if (table === "takas") {
+          if (eventType === "DELETE" && oldRow?.["id"]) {
+            const delId = String(oldRow["id"]);
+            if (!isPendingUpsert("takas", delId)) {
+              next = { ...prev, takas: prev.takas.filter((t) => t.id !== delId) };
+            }
+          } else if (newRow) {
+            next = { ...prev, takas: upsertById("takas", prev.takas, mapTakaRow(newRow)) };
+          }
+        } else if (table === "stock_ledger") {
+          if (eventType === "DELETE" && oldRow?.["id"]) {
+            const delId = String(oldRow["id"]);
+            if (!isPendingUpsert("stock_ledger", delId)) {
+              next = {
+                ...prev,
+                stockLedger: prev.stockLedger.filter((s) => s.id !== delId),
+              };
+            }
+          } else if (newRow) {
+            next = {
+              ...prev,
+              stockLedger: upsertById("stock_ledger", prev.stockLedger, mapStockLedgerRow(newRow)),
+            };
+          }
+        } else if (table === "ledger_entries") {
+          if (eventType === "DELETE" && oldRow?.["id"]) {
+            const delId = String(oldRow["id"]);
+            if (!isPendingUpsert("ledger_entries", delId)) {
+              next = {
+                ...prev,
+                ledgerEntries: prev.ledgerEntries.filter((l) => l.id !== delId),
+              };
+            }
+          } else if (newRow) {
+            next = {
+              ...prev,
+              ledgerEntries: upsertById(
+                "ledger_entries",
+                prev.ledgerEntries,
+                mapLedgerEntryRow(newRow),
+              ),
+            };
+          }
+        } else if (table === "operations") {
+          if (eventType === "DELETE" && oldRow?.["id"]) {
+            const delId = String(oldRow["id"]);
+            if (!isPendingUpsert("operations", delId)) {
+              next = {
+                ...prev,
+                operations: prev.operations.filter((o) => o.id !== delId),
+              };
+            }
+          } else if (newRow) {
+            next = {
+              ...prev,
+              operations: upsertById("operations", prev.operations, mapOperationRow(newRow)),
+            };
+          }
         }
-      } else if (table === "masters") {
-        if (eventType === "DELETE" && oldRow?.["id"]) {
-          next = { ...prev, masters: prev.masters.filter((m) => m.id !== String(oldRow["id"])) };
-        } else if (newRow) {
-          next = { ...prev, masters: upsertById(prev.masters, mapMasterRow(newRow)) };
-        }
-      } else if (table === "vouchers") {
-        if (eventType === "DELETE" && oldRow?.["id"]) {
-          next = { ...prev, vouchers: prev.vouchers.filter((v) => v.id !== String(oldRow["id"])) };
-        } else if (newRow) {
-          next = { ...prev, vouchers: upsertById(prev.vouchers, mapVoucherRow(newRow)) };
-        }
-      } else if (table === "beams") {
-        if (eventType === "DELETE" && oldRow?.["id"]) {
-          next = { ...prev, beams: prev.beams.filter((b) => b.id !== String(oldRow["id"])) };
-        } else if (newRow) {
-          next = { ...prev, beams: upsertById(prev.beams, mapBeamRow(newRow)) };
-        }
-      } else if (table === "takas") {
-        if (eventType === "DELETE" && oldRow?.["id"]) {
-          next = { ...prev, takas: prev.takas.filter((t) => t.id !== String(oldRow["id"])) };
-        } else if (newRow) {
-          next = { ...prev, takas: upsertById(prev.takas, mapTakaRow(newRow)) };
-        }
-      } else if (table === "stock_ledger") {
-        if (eventType === "DELETE" && oldRow?.["id"]) {
-          next = {
-            ...prev,
-            stockLedger: prev.stockLedger.filter((s) => s.id !== String(oldRow["id"])),
-          };
-        } else if (newRow) {
-          next = {
-            ...prev,
-            stockLedger: upsertById(prev.stockLedger, mapStockLedgerRow(newRow)),
-          };
-        }
-      } else if (table === "ledger_entries") {
-        if (eventType === "DELETE" && oldRow?.["id"]) {
-          next = {
-            ...prev,
-            ledgerEntries: prev.ledgerEntries.filter((l) => l.id !== String(oldRow["id"])),
-          };
-        } else if (newRow) {
-          next = {
-            ...prev,
-            ledgerEntries: upsertById(prev.ledgerEntries, mapLedgerEntryRow(newRow)),
-          };
-        }
-      } else if (table === "operations") {
-        if (eventType === "DELETE" && oldRow?.["id"]) {
-          next = {
-            ...prev,
-            operations: prev.operations.filter((o) => o.id !== String(oldRow["id"])),
-          };
-        } else if (newRow) {
-          next = { ...prev, operations: upsertById(prev.operations, mapOperationRow(newRow)) };
-        }
-      }
 
-      if (next !== prev) {
-        stateRef.current = next;
-        persistLocalState(next);
+        if (next !== prev) {
+          changed = true;
+          stateRef.current = next;
+          persistLocalState(next);
+        }
+        return next;
+      });
+      if (changed) {
+        broadcastLocalUpdate();
       }
-      return next;
-    });
-    setCloudSync((prev) => ({ ...prev, lastSyncedAt: new Date().toISOString() }));
-  }, []);
+      setCloudSync((prev) => ({ ...prev, lastSyncedAt: new Date().toISOString() }));
+    },
+    [broadcastLocalUpdate],
+  );
+
+  const flushPendingSync = useCallback(
+    async (silent = false): Promise<boolean> => {
+      if (!cloudMetaRef.current.connected) return false;
+      if (countPendingSyncOps(pendingOpsRef.current) === 0) return true;
+
+      const wsId = cloudMetaRef.current.workspaceId;
+      const ownerId = cloudMetaRef.current.ownerId;
+      let succeeded = false;
+
+      setCloudSync((c) => ({ ...c, syncing: true, error: null }));
+
+      const runFlush = async () => {
+        const snapshotOps = pendingOpsRef.current;
+        if (countPendingSyncOps(snapshotOps) === 0) {
+          succeeded = true;
+          return;
+        }
+        if (snapshotOps.workspaceId && snapshotOps.workspaceId !== wsId) {
+          succeeded = true;
+          return;
+        }
+
+        const snapshotWsVersion = workspaceVersionRef.current;
+        const snapshotVersions = new Map<string, number>(pendingVersionsRef.current);
+
+        await flushPendingOpsToSupabase(stateRef.current, snapshotOps, wsId, ownerId);
+
+        // Remove only the exact IDs/flags whose version did not change while uploading
+        const current = pendingOpsRef.current;
+        const remaining = createEmptyPendingSyncOps(wsId);
+        remaining.workspaceDirty =
+          current.workspaceDirty &&
+          (!snapshotOps.workspaceDirty || workspaceVersionRef.current !== snapshotWsVersion);
+        for (const t of [
+          "companies",
+          "staff_members",
+          "masters",
+          "vouchers",
+          "beams",
+          "takas",
+          "stock_ledger",
+          "ledger_entries",
+          "operations",
+        ] as const) {
+          const flushedUp = new Set(snapshotOps.upserts[t]);
+          const flushedDel = new Set(snapshotOps.deletes[t]);
+          remaining.upserts[t] = current.upserts[t].filter((id) => {
+            const key = `${t}:${id}`;
+            if (!flushedUp.has(id)) return true;
+            return (pendingVersionsRef.current.get(key) ?? 0) !== (snapshotVersions.get(key) ?? 0);
+          });
+          remaining.deletes[t] = current.deletes[t].filter((id) => {
+            const key = `${t}:${id}`;
+            if (!flushedDel.has(id)) return true;
+            return (pendingVersionsRef.current.get(key) ?? 0) !== (snapshotVersions.get(key) ?? 0);
+          });
+        }
+        updatePendingOps(remaining);
+        retryAttemptRef.current = 0;
+        if (retryTimerRef.current) {
+          clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
+        setCloudSync((c) => ({
+          ...c,
+          syncing: countPendingSyncOps(remaining) > 0,
+          pendingCount: countPendingSyncOps(remaining),
+          lastSyncedAt: new Date().toISOString(),
+          error: null,
+        }));
+        succeeded = true;
+      };
+
+      const queued = syncQueueRef.current.then(runFlush).catch((err) => {
+        const msg = err instanceof Error ? err.message : "Supabase sync error";
+        console.warn("Supabase pending sync failed:", msg);
+        setCloudSync((c) => ({
+          ...c,
+          syncing: false,
+          pendingCount: countPendingSyncOps(pendingOpsRef.current),
+          error: msg,
+        }));
+        if (!silent) {
+          const now = Date.now();
+          if (now - lastSyncToastAtRef.current > 4000) {
+            lastSyncToastAtRef.current = now;
+            toast.error(`Sync delayed (will retry): ${msg}`);
+          }
+        }
+        // Schedule exponential backoff retry
+        if (mountedRef.current && cloudMetaRef.current.connected && !retryTimerRef.current) {
+          const delayMs = Math.min(30000, 3000 * Math.pow(2, retryAttemptRef.current));
+          retryAttemptRef.current = Math.min(retryAttemptRef.current + 1, 5);
+          retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = null;
+            if (mountedRef.current && cloudMetaRef.current.connected) {
+              void flushPendingSync(true);
+            }
+          }, delayMs);
+        }
+      });
+
+      syncQueueRef.current = queued;
+      await queued;
+      return succeeded;
+    },
+    [updatePendingOps],
+  );
 
   const refreshRemoteSilently = useCallback(async () => {
     if (!cloudMetaRef.current.connected || refreshingRemoteRef.current) return;
     refreshingRemoteRef.current = true;
     try {
+      // Always upload any pending local changes first so nothing entered offline is overwritten
+      if (countPendingSyncOps(pendingOpsRef.current) > 0) {
+        const flushed = await flushPendingSync(true);
+        if (!flushed) return;
+      }
       const remote = await loadWorkspaceBundle(cloudMetaRef.current.workspaceId);
-      if (remote) {
+      if (remote && countPendingSyncOps(pendingOpsRef.current) === 0) {
         stateRef.current = remote;
         setState(remote);
         persistLocalState(remote);
+        broadcastLocalUpdate();
         setCloudSync((prev) => ({
           ...prev,
           lastSyncedAt: new Date().toISOString(),
@@ -548,32 +817,124 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } finally {
       refreshingRemoteRef.current = false;
     }
+  }, [broadcastLocalUpdate, flushPendingSync]);
+
+  const stopFallbackPoll = useCallback(() => {
+    if (fallbackPollRef.current) {
+      clearInterval(fallbackPollRef.current);
+      fallbackPollRef.current = null;
+    }
   }, []);
 
-  const connectSupabaseSession = useCallback(
-    async (userId: string, userEmail: string | null, accessToken?: string | null) => {
+  const startFallbackPoll = useCallback(() => {
+    if (fallbackPollRef.current) return;
+    fallbackPollRef.current = setInterval(() => {
+      if (
+        mountedRef.current &&
+        cloudMetaRef.current.connected &&
+        typeof document !== "undefined" &&
+        document.visibilityState !== "hidden"
+      ) {
+        void refreshRemoteSilently();
+      }
+    }, 15000);
+  }, [refreshRemoteSilently]);
+
+  const attachRealtimeChannel = useCallback(
+    async (wsId: string) => {
       const supabase = getSupabaseClient();
-      if (!supabase) return;
-      if (connectingUidRef.current === userId) return;
-      connectingUidRef.current = userId;
+      if (!supabase || !mountedRef.current || !cloudMetaRef.current.connected) return;
+
+      if (realtimeChannelRef.current) {
+        try {
+          await supabase.removeChannel(realtimeChannelRef.current);
+        } catch {
+          // Ignore removal error on stale channel
+        }
+        realtimeChannelRef.current = null;
+      }
+
+      if (!mountedRef.current || !cloudMetaRef.current.connected) return;
+      if (cloudMetaRef.current.workspaceId !== wsId) return;
+
+      realtimeChannelRef.current = subscribeWorkspaceRealtime(
+        wsId,
+        applyRemoteRealtimeEvent,
+        (status) => {
+          if (!mountedRef.current || !cloudMetaRef.current.connected) return;
+          const isLive = status === "SUBSCRIBED";
+          if (isLive) {
+            reconnectAttemptRef.current = 0;
+            if (reconnectTimerRef.current) {
+              clearTimeout(reconnectTimerRef.current);
+              reconnectTimerRef.current = null;
+            }
+            stopFallbackPoll();
+            if (realtimeDroppedRef.current) {
+              realtimeDroppedRef.current = false;
+              void refreshRemoteSilently();
+            }
+          } else {
+            realtimeDroppedRef.current = true;
+            startFallbackPoll();
+            if (!reconnectTimerRef.current) {
+              const delayMs = Math.min(30000, 2000 * Math.pow(2, reconnectAttemptRef.current));
+              reconnectAttemptRef.current = Math.min(reconnectAttemptRef.current + 1, 5);
+              reconnectTimerRef.current = setTimeout(() => {
+                reconnectTimerRef.current = null;
+                if (mountedRef.current && cloudMetaRef.current.connected) {
+                  void attachRealtimeChannel(wsId);
+                }
+              }, delayMs);
+            }
+          }
+          setCloudSync((prev) => ({
+            ...prev,
+            realtimeLive: isLive,
+          }));
+        },
+      );
+    },
+    [applyRemoteRealtimeEvent, refreshRemoteSilently, startFallbackPoll, stopFallbackPoll],
+  );
+
+  const connectDirectSupabase = useCallback(
+    async (manual = false): Promise<boolean> => {
+      const supabase = getSupabaseClient();
+      if (!supabase) return false;
+      if (connectingUidRef.current === DIRECT_WORKSPACE_ID) return false;
+      connectingUidRef.current = DIRECT_WORKSPACE_ID;
       setCloudSync((prev) => ({
         ...prev,
         configured: true,
         projectHost: getSupabasePublicUrlHost(),
         syncing: true,
-        userEmail,
+        userEmail: "Direct Connection",
         error: null,
       }));
       try {
-        if (accessToken) {
-          await setSupabaseRealtimeAuth(accessToken);
-        }
-        const wsMeta = await findOrCreateUserWorkspace(userId, userEmail ?? "", stateRef.current);
+        const wsMeta = await findOrCreateDirectWorkspace(
+          stateRef.current,
+          DIRECT_WORKSPACE_ID,
+          DIRECT_OWNER_ID,
+        );
         cloudMetaRef.current = {
           workspaceId: wsMeta.workspaceId,
           ownerId: wsMeta.ownerId,
           connected: true,
         };
+
+        // Load any unsynced offline ops scoped to this workspace and flush BEFORE pulling remote
+        const storedPending = loadPendingSyncOps();
+        if (
+          storedPending.workspaceId === wsMeta.workspaceId &&
+          countPendingSyncOps(storedPending) > 0
+        ) {
+          updatePendingOps(storedPending);
+          await flushPendingSync(true);
+        } else {
+          updatePendingOps(createEmptyPendingSyncOps(wsMeta.workspaceId));
+        }
 
         if (wsMeta.isNew) {
           await pushFullWorkspaceBundle(stateRef.current, wsMeta.workspaceId, wsMeta.ownerId);
@@ -583,44 +944,34 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             stateRef.current = remote;
             setState(remote);
             persistLocalState(remote);
+            broadcastLocalUpdate();
           }
         }
 
-        if (realtimeChannelRef.current) {
-          await supabase.removeChannel(realtimeChannelRef.current);
-          realtimeChannelRef.current = null;
-        }
-        realtimeChannelRef.current = subscribeWorkspaceRealtime(
-          wsMeta.workspaceId,
-          applyRemoteRealtimeEvent,
-          (status) => {
-            const isLive = status === "SUBSCRIBED";
-            if (!isLive) {
-              realtimeDroppedRef.current = true;
-            } else if (realtimeDroppedRef.current) {
-              realtimeDroppedRef.current = false;
-              void refreshRemoteSilently();
-            }
-            setCloudSync((prev) => ({
-              ...prev,
-              realtimeLive: isLive,
-            }));
-          },
-        );
+        realtimeDroppedRef.current = false;
+        await attachRealtimeChannel(wsMeta.workspaceId);
 
+        lastCloudErrorRef.current = "";
         setCloudSync((prev) => ({
           ...prev,
           connected: true,
           syncing: false,
+          pendingCount: countPendingSyncOps(pendingOpsRef.current),
           projectHost: getSupabasePublicUrlHost(),
-          userEmail,
+          userEmail: "Direct Connection",
           workspaceId: wsMeta.workspaceId,
           lastSyncedAt: new Date().toISOString(),
           error: null,
         }));
+        if (manual) {
+          toast.success("Connected directly to Supabase (Live)");
+        }
+        return true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to connect to Supabase";
+        lastCloudErrorRef.current = msg;
         cloudMetaRef.current = { ...cloudMetaRef.current, connected: false };
+        stopFallbackPoll();
         setCloudSync((prev) => ({
           ...prev,
           connected: false,
@@ -628,25 +979,61 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           syncing: false,
           error: msg,
         }));
-        toast.error(`Supabase sync failed: ${msg}`);
+        if (manual) {
+          toast.error(msg);
+        }
+        return false;
       } finally {
-        if (connectingUidRef.current === userId) {
+        if (connectingUidRef.current === DIRECT_WORKSPACE_ID) {
           connectingUidRef.current = null;
         }
       }
     },
-    [applyRemoteRealtimeEvent, refreshRemoteSilently],
+    [
+      attachRealtimeChannel,
+      broadcastLocalUpdate,
+      flushPendingSync,
+      stopFallbackPoll,
+      updatePendingOps,
+    ],
   );
 
   useEffect(() => {
+    mountedRef.current = true;
     const loaded = loadLocalState();
     stateRef.current = loaded;
     setState(loaded);
+    const loadedPending = loadPendingSyncOps();
+    pendingOpsRef.current = loadedPending;
     hydratedRef.current = true;
     setLoading(false);
 
     let active = true;
-    let authUnsub: (() => void) | null = null;
+
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        const bc = new BroadcastChannel(SYNC_BROADCAST_CHANNEL);
+        bc.onmessage = (event) => {
+          if (!active) return;
+          if (event.data?.type === "state_updated") {
+            const latest = loadLocalState();
+            stateRef.current = latest;
+            setState(latest);
+          }
+        };
+        broadcastRef.current = bc;
+      } catch {
+        broadcastRef.current = null;
+      }
+    }
+
+    const handleStorageEvent = (e: StorageEvent) => {
+      if (!active || e.key !== STORAGE_KEY || !e.newValue) return;
+      const latest = loadLocalState();
+      stateRef.current = latest;
+      setState(latest);
+    };
+    window.addEventListener("storage", handleStorageEvent);
 
     const attachSupabase = () => {
       const supabase = getSupabaseClient();
@@ -656,53 +1043,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...prev,
         configured: true,
         projectHost: getSupabasePublicUrlHost(),
+        pendingCount: countPendingSyncOps(pendingOpsRef.current),
       }));
 
-      void supabase.auth.getSession().then(({ data }) => {
-        if (!active) return;
-        const session = data.session;
-        if (session?.user) {
-          void connectSupabaseSession(
-            session.user.id,
-            session.user.email ?? null,
-            session.access_token,
-          );
-        }
-      });
-
-      const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
-        if (!active) return;
-        if ((event === "SIGNED_IN" || event === "TOKEN_REFRESHED") && session?.user) {
-          void setSupabaseRealtimeAuth(session.access_token);
-          if (event === "SIGNED_IN" && !cloudMetaRef.current.connected) {
-            void connectSupabaseSession(
-              session.user.id,
-              session.user.email ?? null,
-              session.access_token,
-            );
-          }
-        } else if (event === "SIGNED_OUT") {
-          connectingUidRef.current = null;
-          cloudMetaRef.current = {
-            workspaceId: LOCAL_WORKSPACE_ID,
-            ownerId: LOCAL_OWNER_ID,
-            connected: false,
-          };
-          if (realtimeChannelRef.current) {
-            void supabase.removeChannel(realtimeChannelRef.current);
-            realtimeChannelRef.current = null;
-          }
-          setCloudSync((prev) => ({
-            ...prev,
-            connected: false,
-            realtimeLive: false,
-            userEmail: null,
-            workspaceId: null,
-            error: null,
-          }));
-        }
-      });
-      authUnsub = () => authSub.subscription.unsubscribe();
+      void connectDirectSupabase(false);
     };
 
     if (isSupabaseConfigured()) {
@@ -739,74 +1083,103 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
     }
 
+    const autoSyncInterval = setInterval(() => {
+      if (
+        !active ||
+        !isSupabaseConfigured() ||
+        typeof document === "undefined" ||
+        document.visibilityState === "hidden" ||
+        (typeof navigator !== "undefined" && navigator.onLine === false)
+      ) {
+        return;
+      }
+      if (cloudMetaRef.current.connected) {
+        void refreshRemoteSilently();
+        return;
+      }
+      // Avoid spamming 401 logs while RLS SQL hasn't been run yet; tab focus still retries automatically.
+      const errText = lastCloudErrorRef.current;
+      if (
+        errText.includes("42501") ||
+        errText.toLowerCase().includes("rls") ||
+        errText.toLowerCase().includes("row-level security")
+      ) {
+        return;
+      }
+      void connectDirectSupabase(false);
+    }, 20000);
+
     const handleOnlineOrVisible = () => {
       if (document.visibilityState === "hidden") return;
       if (cloudMetaRef.current.connected) {
+        if (realtimeDroppedRef.current) {
+          void attachRealtimeChannel(cloudMetaRef.current.workspaceId);
+        }
         void refreshRemoteSilently();
+      } else if (isSupabaseConfigured()) {
+        void connectDirectSupabase(false);
       }
     };
     window.addEventListener("online", handleOnlineOrVisible);
+    window.addEventListener("focus", handleOnlineOrVisible);
     document.addEventListener("visibilitychange", handleOnlineOrVisible);
 
     return () => {
       active = false;
+      mountedRef.current = false;
+      clearInterval(autoSyncInterval);
+      window.removeEventListener("storage", handleStorageEvent);
       window.removeEventListener("online", handleOnlineOrVisible);
+      window.removeEventListener("focus", handleOnlineOrVisible);
       document.removeEventListener("visibilitychange", handleOnlineOrVisible);
-      authUnsub?.();
+      stopFallbackPoll();
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      if (broadcastRef.current) {
+        broadcastRef.current.close();
+        broadcastRef.current = null;
+      }
       const supabase = getSupabaseClient();
       if (supabase && realtimeChannelRef.current) {
         void supabase.removeChannel(realtimeChannelRef.current);
         realtimeChannelRef.current = null;
       }
     };
-  }, [connectSupabaseSession, refreshRemoteSilently]);
-
-  const signInSupabase = useCallback(async (email: string, password: string) => {
-    const supabase = getSupabaseClient();
-    if (!supabase) {
-      throw new Error("Supabase env vars are not configured yet.");
-    }
-    const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-    if (error) throw error;
-    toast.success("Signed in to Supabase");
-  }, []);
-
-  const signUpSupabase = useCallback(async (email: string, password: string) => {
-    const supabase = getSupabaseClient();
-    if (!supabase) {
-      throw new Error("Supabase env vars are not configured yet.");
-    }
-    const { data, error } = await supabase.auth.signUp({ email: email.trim(), password });
-    if (error) throw error;
-    if (data.session) {
-      toast.success("Account created & connected to Supabase");
-    } else {
-      toast.success("Check your email to confirm your Supabase account");
-    }
-  }, []);
-
-  const signOutSupabase = useCallback(async () => {
-    const supabase = getSupabaseClient();
-    if (!supabase) return;
-    await supabase.auth.signOut();
-    toast.success("Signed out — working from local cache");
-  }, []);
+  }, [attachRealtimeChannel, connectDirectSupabase, refreshRemoteSilently, stopFallbackPoll]);
 
   const syncNowWithSupabase = useCallback(async () => {
     if (!cloudMetaRef.current.connected) {
-      throw new Error("Not signed in to Supabase.");
+      await connectDirectSupabase(true);
+      return;
     }
     setCloudSync((prev) => ({ ...prev, syncing: true, error: null }));
     try {
+      if (countPendingSyncOps(pendingOpsRef.current) > 0) {
+        const flushed = await flushPendingSync(true);
+        if (!flushed) {
+          throw new Error("Could not upload pending local changes. Check connection and retry.");
+        }
+      }
       const remote = await loadWorkspaceBundle(cloudMetaRef.current.workspaceId);
       if (remote) {
         stateRef.current = remote;
         setState(remote);
         persistLocalState(remote);
+        broadcastLocalUpdate();
+      }
+      if (realtimeDroppedRef.current) {
+        await attachRealtimeChannel(cloudMetaRef.current.workspaceId);
       }
       setCloudSync((prev) => ({
         ...prev,
         syncing: false,
+        pendingCount: countPendingSyncOps(pendingOpsRef.current),
         lastSyncedAt: new Date().toISOString(),
         error: null,
       }));
@@ -816,11 +1189,14 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCloudSync((prev) => ({ ...prev, syncing: false, error: msg }));
       toast.error(msg);
     }
-  }, []);
+  }, [attachRealtimeChannel, broadcastLocalUpdate, connectDirectSupabase, flushPendingSync]);
 
   const pushLocalToSupabase = useCallback(async () => {
     if (!cloudMetaRef.current.connected) {
-      throw new Error("Not signed in to Supabase.");
+      const ok = await connectDirectSupabase(false);
+      if (!ok) {
+        throw new Error("Not connected to Supabase. Check Direct Connection in Sync.");
+      }
     }
     setCloudSync((prev) => ({ ...prev, syncing: true, error: null }));
     try {
@@ -829,9 +1205,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         cloudMetaRef.current.workspaceId,
         cloudMetaRef.current.ownerId,
       );
+      updatePendingOps(createEmptyPendingSyncOps(cloudMetaRef.current.workspaceId));
       setCloudSync((prev) => ({
         ...prev,
         syncing: false,
+        pendingCount: 0,
         lastSyncedAt: new Date().toISOString(),
         error: null,
       }));
@@ -841,7 +1219,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCloudSync((prev) => ({ ...prev, syncing: false, error: msg }));
       toast.error(msg);
     }
-  }, []);
+  }, [connectDirectSupabase, updatePendingOps]);
 
   const runCloudDiagnostics = useCallback(async (): Promise<SupabaseDiagnosticsResult> => {
     const targetWs = cloudMetaRef.current.connected ? cloudMetaRef.current.workspaceId : null;
@@ -855,40 +1233,258 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return result;
   }, []);
 
-  const commit = useCallback((updater: (prev: LocalDBState) => LocalDBState) => {
-    const prev = stateRef.current;
-    const next = updater(prev);
-    stateRef.current = next;
-    setState(next);
-    if (hydratedRef.current) {
-      persistLocalState(next);
-      if (cloudMetaRef.current.connected) {
-        const wsId = cloudMetaRef.current.workspaceId;
-        const ownerId = cloudMetaRef.current.ownerId;
-        setCloudSync((c) => ({ ...c, syncing: true, error: null }));
-        syncQueueRef.current = syncQueueRef.current
-          .then(() => syncStateDiffToSupabase(prev, next, wsId, ownerId))
-          .then(() => {
-            setCloudSync((c) => ({
-              ...c,
-              syncing: false,
-              lastSyncedAt: new Date().toISOString(),
-              error: null,
-            }));
-          })
-          .catch((err) => {
-            const msg = err instanceof Error ? err.message : "Supabase sync error";
-            console.warn("Supabase diff sync failed:", msg);
-            setCloudSync((c) => ({ ...c, syncing: false, error: msg }));
-            const now = Date.now();
-            if (now - lastSyncToastAtRef.current > 4000) {
-              lastSyncToastAtRef.current = now;
-              toast.error(`Supabase save failed: ${msg}`);
-            }
-          });
+  const applyDeltaOntoState = useCallback(
+    (current: LocalDBState, committed: LocalDBState, delta: PendingSyncOps): LocalDBState => {
+      let next = current;
+      const mergeTable = <T,>(
+        curArr: T[],
+        comArr: T[],
+        upIds: string[],
+        delIds: string[],
+        getKey: (item: T) => string,
+      ): T[] => {
+        if (upIds.length === 0 && delIds.length === 0) return curArr;
+        const delSet = new Set(delIds);
+        const upSet = new Set(upIds);
+        const upMap = new Map<string, T>();
+        for (const item of comArr) {
+          const k = getKey(item);
+          if (upSet.has(k)) upMap.set(k, item);
+        }
+        const result: T[] = [];
+        const seen = new Set<string>();
+        for (const item of curArr) {
+          const k = getKey(item);
+          if (delSet.has(k)) continue;
+          seen.add(k);
+          result.push(upMap.get(k) ?? item);
+        }
+        for (const item of comArr) {
+          const k = getKey(item);
+          if (upSet.has(k) && !seen.has(k)) {
+            result.push(item);
+            seen.add(k);
+          }
+        }
+        return result;
+      };
+
+      if (delta.workspaceDirty) {
+        next = {
+          ...next,
+          workspace: committed.workspace,
+          activeCompanyId: committed.activeCompanyId,
+        };
       }
-    }
-  }, []);
+      if (delta.upserts.companies.length > 0 || delta.deletes.companies.length > 0) {
+        next = {
+          ...next,
+          companies: mergeTable(
+            next.companies,
+            committed.companies,
+            delta.upserts.companies,
+            delta.deletes.companies,
+            (c) => c.id,
+          ),
+        };
+      }
+      if (delta.upserts.staff_members.length > 0 || delta.deletes.staff_members.length > 0) {
+        next = {
+          ...next,
+          staff: mergeTable(
+            next.staff,
+            committed.staff,
+            delta.upserts.staff_members,
+            delta.deletes.staff_members,
+            (s) => s.uid,
+          ),
+        };
+      }
+      if (delta.upserts.masters.length > 0 || delta.deletes.masters.length > 0) {
+        next = {
+          ...next,
+          masters: mergeTable(
+            next.masters,
+            committed.masters,
+            delta.upserts.masters,
+            delta.deletes.masters,
+            (m) => m.id,
+          ),
+        };
+      }
+      if (delta.upserts.vouchers.length > 0 || delta.deletes.vouchers.length > 0) {
+        next = {
+          ...next,
+          vouchers: mergeTable(
+            next.vouchers,
+            committed.vouchers,
+            delta.upserts.vouchers,
+            delta.deletes.vouchers,
+            (v) => v.id,
+          ),
+        };
+      }
+      if (delta.upserts.beams.length > 0 || delta.deletes.beams.length > 0) {
+        next = {
+          ...next,
+          beams: mergeTable(
+            next.beams,
+            committed.beams,
+            delta.upserts.beams,
+            delta.deletes.beams,
+            (b) => b.id,
+          ),
+        };
+      }
+      if (delta.upserts.takas.length > 0 || delta.deletes.takas.length > 0) {
+        next = {
+          ...next,
+          takas: mergeTable(
+            next.takas,
+            committed.takas,
+            delta.upserts.takas,
+            delta.deletes.takas,
+            (t) => t.id,
+          ),
+        };
+      }
+      if (delta.upserts.stock_ledger.length > 0 || delta.deletes.stock_ledger.length > 0) {
+        next = {
+          ...next,
+          stockLedger: mergeTable(
+            next.stockLedger,
+            committed.stockLedger,
+            delta.upserts.stock_ledger,
+            delta.deletes.stock_ledger,
+            (sl) => sl.id,
+          ),
+        };
+      }
+      if (delta.upserts.ledger_entries.length > 0 || delta.deletes.ledger_entries.length > 0) {
+        next = {
+          ...next,
+          ledgerEntries: mergeTable(
+            next.ledgerEntries,
+            committed.ledgerEntries,
+            delta.upserts.ledger_entries,
+            delta.deletes.ledger_entries,
+            (le) => le.id,
+          ),
+        };
+      }
+      if (delta.upserts.operations.length > 0 || delta.deletes.operations.length > 0) {
+        next = {
+          ...next,
+          operations: mergeTable(
+            next.operations,
+            committed.operations,
+            delta.upserts.operations,
+            delta.deletes.operations,
+            (o) => o.id,
+          ).slice(0, 500),
+        };
+      }
+      return next;
+    },
+    [],
+  );
+
+  const commit = useCallback(
+    (updater: (prev: LocalDBState) => LocalDBState) => {
+      const prev = stateRef.current;
+      const next = updater(prev);
+      stateRef.current = next;
+      setState(next);
+      if (hydratedRef.current) {
+        persistLocalState(next);
+        broadcastLocalUpdate();
+        if (cloudMetaRef.current.connected) {
+          const wsId = cloudMetaRef.current.workspaceId;
+          const deltaOps = collectStateDiffOps(prev, next, wsId);
+          if (countPendingSyncOps(deltaOps) > 0) {
+            if (deltaOps.workspaceDirty) {
+              workspaceVersionRef.current += 1;
+            }
+            for (const t of [
+              "companies",
+              "staff_members",
+              "masters",
+              "vouchers",
+              "beams",
+              "takas",
+              "stock_ledger",
+              "ledger_entries",
+              "operations",
+            ] as const) {
+              for (const id of deltaOps.upserts[t]) {
+                const key = `${t}:${id}`;
+                pendingVersionsRef.current.set(key, (pendingVersionsRef.current.get(key) ?? 0) + 1);
+              }
+              for (const id of deltaOps.deletes[t]) {
+                const key = `${t}:${id}`;
+                pendingVersionsRef.current.set(key, (pendingVersionsRef.current.get(key) ?? 0) + 1);
+              }
+            }
+            updatePendingOps(mergePendingSyncOps(pendingOpsRef.current, deltaOps));
+            void flushPendingSync(false);
+          }
+        }
+      }
+    },
+    [broadcastLocalUpdate, flushPendingSync, updatePendingOps],
+  );
+
+  // Strict cloud-confirmed commit: data is saved to Supabase FIRST; throws on failure/disconnect
+  // so no save confirmation (toast.success) is ever shown unless Supabase actually persisted it.
+  const commitAndConfirm = useCallback(
+    async (updater: (prev: LocalDBState) => LocalDBState): Promise<void> => {
+      if (!cloudMetaRef.current.connected) {
+        const msg = "Not connected to Supabase — open Sync to connect directly before saving data.";
+        setCloudSync((c) => ({ ...c, error: msg }));
+        throw new Error(msg);
+      }
+
+      const wsId = cloudMetaRef.current.workspaceId;
+      const ownerId = cloudMetaRef.current.ownerId;
+      const prev = stateRef.current;
+      const candidate = updater(prev);
+      const deltaOps = collectStateDiffOps(prev, candidate, wsId);
+      if (countPendingSyncOps(deltaOps) === 0) return;
+
+      setCloudSync((c) => ({ ...c, syncing: true, error: null }));
+
+      let writeErr: unknown = null;
+      const runSave = syncQueueRef.current
+        .then(async () => {
+          await flushPendingOpsToSupabase(candidate, deltaOps, wsId, ownerId);
+        })
+        .catch((err: unknown) => {
+          writeErr = err;
+        });
+
+      syncQueueRef.current = runSave;
+      await runSave;
+
+      if (writeErr) {
+        const msg = writeErr instanceof Error ? writeErr.message : "Failed to save to Supabase";
+        setCloudSync((c) => ({ ...c, syncing: false, error: msg }));
+        throw new Error(`Supabase save failed: ${msg}`);
+      }
+
+      const merged = applyDeltaOntoState(stateRef.current, candidate, deltaOps);
+      stateRef.current = merged;
+      setState(merged);
+      persistLocalState(merged);
+      broadcastLocalUpdate();
+      setCloudSync((c) => ({
+        ...c,
+        syncing: countPendingSyncOps(pendingOpsRef.current) > 0,
+        lastSyncedAt: new Date().toISOString(),
+        error: null,
+      }));
+    },
+    [applyDeltaOntoState, broadcastLocalUpdate],
+  );
 
   const {
     workspace: baseWorkspace,
@@ -964,7 +1560,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const id = data.id || makeSafeId("comp");
       const nowIso = new Date().toISOString();
       let created = false;
-      commit((prev) => {
+      await commitAndConfirm((prev) => {
         const existing = prev.companies.find((c) => c.id === id);
         created = !existing;
         const record: CompanyProfile = {
@@ -1010,7 +1606,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       toast.success(created ? `Company "${cleanName}" added` : `Company "${cleanName}" updated`);
       return id;
     },
-    [commit, workspaceId],
+    [commitAndConfirm, workspaceId],
   );
 
   const deleteCompany = useCallback(
@@ -1027,7 +1623,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       }
       const target = companies.find((c) => c.id === companyId);
-      commit((prev) => {
+      await commitAndConfirm((prev) => {
         const nextCompanies = prev.companies.filter((c) => c.id !== companyId);
         const nextActive =
           prev.activeCompanyId === companyId
@@ -1049,7 +1645,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       toast.success(`Deleted company ${target?.companyName || ""}`);
     },
-    [allVouchers, commit, companies, defaultCompanyId, workspaceId],
+    [allVouchers, commitAndConfirm, companies, defaultCompanyId, workspaceId],
   );
 
   const itemStockMap = useMemo(() => {
@@ -1144,7 +1740,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedAt: nowIso,
       };
 
-      commit((prev) => ({
+      await commitAndConfirm((prev) => ({
         ...prev,
         masters: existingMaster
           ? prev.masters.map((m) => (m.id === id ? payload : m))
@@ -1160,12 +1756,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
       return id;
     },
-    [commit, masters, workspaceId],
+    [commitAndConfirm, masters, workspaceId],
   );
 
   const deleteMaster = useCallback(
     async (id: string) => {
-      commit((prev) => ({
+      await commitAndConfirm((prev) => ({
         ...prev,
         masters: prev.masters.filter((m) => m.id !== id),
         operations: [
@@ -1174,7 +1770,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ].slice(0, 500),
       }));
     },
-    [commit, workspaceId],
+    [commitAndConfirm, workspaceId],
   );
 
   const saveVoucher: ERPContextValue["saveVoucher"] = useCallback(
@@ -1288,7 +1884,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         voucher: voucherDoc,
       }).map((le) => ({ ...le, companyId: activeCid, createdAt: nowIso }));
 
-      commit((prev) => {
+      await commitAndConfirm((prev) => {
         let nextVouchers = existingV
           ? prev.vouchers.map((v) => (v.id === id ? voucherDoc : v))
           : [...prev.vouchers, voucherDoc];
@@ -1599,7 +2195,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       appPrefs.autoBeamFromPurchase,
       appPrefs.autoMarkTakaDeliveredOnChallan,
       appPrefs.requireChallanForSales,
-      commit,
+      commitAndConfirm,
       itemStockMap,
       vouchers,
       workspace.allowNegativeStock,
@@ -1610,7 +2206,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const cancelVoucher = useCallback(
     async (voucher: VoucherRecord) => {
       const nowIso = new Date().toISOString();
-      commit((prev) => {
+      await commitAndConfirm((prev) => {
         const items = (voucher.details?.["items"] as VoucherLineItem[] | undefined) ?? [];
         const challanEntries =
           (voucher.details?.["challanEntries"] as ChallanMeterEntry[] | undefined) ?? [];
@@ -1666,13 +2262,13 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       });
     },
-    [commit, workspaceId],
+    [commitAndConfirm, workspaceId],
   );
 
   const updateVoucherInterestStatus: ERPContextValue["updateVoucherInterestStatus"] = useCallback(
     async (voucherId, interestStatus, interestPaidAmount) => {
       const nowIso = new Date().toISOString();
-      commit((prev) => {
+      await commitAndConfirm((prev) => {
         const target = prev.vouchers.find((v) => v.id === voucherId);
         if (!target) return prev;
         const computedAmt =
@@ -1744,7 +2340,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       });
     },
-    [activeCompany.id, commit, workspaceId],
+    [activeCompany.id, commitAndConfirm, workspaceId],
   );
 
   const saveBeam: ERPContextValue["saveBeam"] = useCallback(
@@ -1774,7 +2370,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createdAt: existingBeam?.createdAt ?? nowIso,
         updatedAt: nowIso,
       };
-      commit((prev) => ({
+      await commitAndConfirm((prev) => ({
         ...prev,
         beams: existingBeam
           ? prev.beams.map((b) => (b.id === id ? record : b))
@@ -1790,12 +2386,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
       return id;
     },
-    [beams, commit, workspaceId],
+    [beams, commitAndConfirm, workspaceId],
   );
 
   const deleteBeam = useCallback(
     async (id: string) => {
-      commit((prev) => ({
+      await commitAndConfirm((prev) => ({
         ...prev,
         beams: prev.beams.filter((b) => b.id !== id),
         operations: [
@@ -1804,7 +2400,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ].slice(0, 500),
       }));
     },
-    [commit, workspaceId],
+    [commitAndConfirm, workspaceId],
   );
 
   const saveTaka: ERPContextValue["saveTaka"] = useCallback(
@@ -1844,7 +2440,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedAt: nowIso,
       };
 
-      commit((prev) => {
+      await commitAndConfirm((prev) => {
         const nextBeams = [...prev.beams];
         const adjustBeam = (beamNo: string, delta: number, machine?: string) => {
           const idx = nextBeams.findIndex(
@@ -1897,7 +2493,13 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       return id;
     },
-    [appPrefs.autoDeductBeamOnTaka, commit, takas, workspace.takaAvgWeightBasis, workspaceId],
+    [
+      appPrefs.autoDeductBeamOnTaka,
+      commitAndConfirm,
+      takas,
+      workspace.takaAvgWeightBasis,
+      workspaceId,
+    ],
   );
 
   const bulkSaveTakas: ERPContextValue["bulkSaveTakas"] = useCallback(
@@ -1952,7 +2554,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         count++;
       }
 
-      commit((prev) => {
+      await commitAndConfirm((prev) => {
         const nextBeams = appPrefs.autoDeductBeamOnTaka
           ? prev.beams.map((bm) => {
               const ded = beamDeductions.get(bm.beamNumber.trim().toLowerCase());
@@ -1985,13 +2587,19 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       return count;
     },
-    [appPrefs.autoDeductBeamOnTaka, commit, takas, workspace.takaAvgWeightBasis, workspaceId],
+    [
+      appPrefs.autoDeductBeamOnTaka,
+      commitAndConfirm,
+      takas,
+      workspace.takaAvgWeightBasis,
+      workspaceId,
+    ],
   );
 
   const deleteTaka = useCallback(
     async (id: string) => {
       const nowIso = new Date().toISOString();
-      commit((prev) => {
+      await commitAndConfirm((prev) => {
         const target = prev.takas.find((t) => t.id === id);
         const nextBeams =
           target?.beamNumber && target.meter > 0
@@ -2027,7 +2635,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       });
     },
-    [commit, workspaceId],
+    [commitAndConfirm, workspaceId],
   );
 
   const saveOperation: ERPContextValue["saveOperation"] = useCallback(
@@ -2047,7 +2655,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createdAt: existingOp?.createdAt ?? nowIso,
         updatedAt: nowIso,
       };
-      commit((prev) => ({
+      await commitAndConfirm((prev) => ({
         ...prev,
         operations: existingOp
           ? prev.operations.map((o) => (o.id === id ? record : o))
@@ -2065,35 +2673,35 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
       return id;
     },
-    [commit, operations, workspaceId],
+    [commitAndConfirm, operations, workspaceId],
   );
 
   const deleteOperation = useCallback(
     async (id: string) => {
-      commit((prev) => ({
+      await commitAndConfirm((prev) => ({
         ...prev,
         operations: prev.operations.filter((o) => o.id !== id),
       }));
     },
-    [commit],
+    [commitAndConfirm],
   );
 
   const toggleLedgerReconciled = useCallback(
     async (entry: LedgerEntry) => {
-      commit((prev) => ({
+      await commitAndConfirm((prev) => ({
         ...prev,
         ledgerEntries: prev.ledgerEntries.map((l) =>
           l.id === entry.id ? { ...l, reconciled: !l.reconciled } : l,
         ),
       }));
     },
-    [commit],
+    [commitAndConfirm],
   );
 
   const updateWorkspaceSettings = useCallback(
     async (patch: Partial<Workspace>) => {
       const nowIso = new Date().toISOString();
-      commit((prev) => {
+      await commitAndConfirm((prev) => {
         const nextCompanies = prev.companies.map((c) => {
           if (c.id !== prev.activeCompanyId) return c;
           return {
@@ -2129,13 +2737,13 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       toast.success("Workspace settings updated");
     },
-    [commit, workspaceId],
+    [commitAndConfirm, workspaceId],
   );
 
   const updateAppPrefs = useCallback(
     async (patch: Partial<AppPreferences>) => {
       const nowIso = new Date().toISOString();
-      commit((prev) => {
+      await commitAndConfirm((prev) => {
         const existingCfg = prev.masters.find((m) => m.id === "app_config_master");
         const currPrefs = mergeAppPreferences({
           ...((existingCfg?.details ?? {}) as Record<string, unknown>),
@@ -2179,7 +2787,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       toast.success("App preferences saved");
     },
-    [commit, workspaceId],
+    [commitAndConfirm, workspaceId],
   );
 
   const saveStaffMember: ERPContextValue["saveStaffMember"] = useCallback(
@@ -2189,7 +2797,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         .replace(/[^a-zA-Z0-9_-]/g, "_")
         .slice(0, 128);
       const nowIso = new Date().toISOString();
-      commit((prev) => {
+      await commitAndConfirm((prev) => {
         const existingStaff = prev.staff.find((s) => s.uid === staffUid);
         const rec: StaffMember = {
           uid: staffUid,
@@ -2219,12 +2827,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       });
     },
-    [commit, workspaceId],
+    [commitAndConfirm, workspaceId],
   );
 
   const deleteStaffMember = useCallback(
     async (staffUid: string) => {
-      commit((prev) => ({
+      await commitAndConfirm((prev) => ({
         ...prev,
         staff: prev.staff.filter((s) => s.uid !== staffUid),
         operations: [
@@ -2233,12 +2841,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ].slice(0, 500),
       }));
     },
-    [commit, workspaceId],
+    [commitAndConfirm, workspaceId],
   );
 
   const loadSampleMillData = useCallback(async () => {
     const nowIso = new Date().toISOString();
-    commit((prev) => {
+    await commitAndConfirm((prev) => {
       const sampleMasters: MasterRecord[] = SAMPLE_MASTERS.map((sm) => ({
         id: sm.id,
         workspaceId,
@@ -2322,13 +2930,13 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     toast.success("Sample textile mill masters & loom data loaded");
-  }, [commit, workspaceId]);
+  }, [commitAndConfirm, workspaceId]);
 
   const restoreSnapshot: ERPContextValue["restoreSnapshot"] = useCallback(
     async (snapshot) => {
       const nowIso = new Date().toISOString();
       let count = 0;
-      commit((prev) => {
+      await commitAndConfirm((prev) => {
         const masterMap = new Map(prev.masters.map((m) => [m.id, m]));
         for (const m of (snapshot.masters ?? []).slice(0, 200)) {
           const id = m.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
@@ -2377,7 +2985,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       toast.success(`Restored ${count} records`);
     },
-    [commit, workspaceId],
+    [commitAndConfirm, workspaceId],
   );
 
   const value: ERPContextValue = {
@@ -2389,9 +2997,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     saveCompany,
     deleteCompany,
     cloudSync,
-    signInSupabase,
-    signUpSupabase,
-    signOutSupabase,
+    connectDirectSupabase,
     syncNowWithSupabase,
     pushLocalToSupabase,
     runCloudDiagnostics,

@@ -15,6 +15,7 @@ import {
   ClipboardCheck,
   Cloud,
   CloudOff,
+  Copy,
   DatabaseBackup,
   Download,
   Factory,
@@ -24,7 +25,6 @@ import {
   Layers,
   LayoutDashboard,
   Loader2,
-  LogOut,
   Menu,
   Moon,
   PackageMinus,
@@ -40,7 +40,6 @@ import {
   ShoppingBag,
   Sun,
   Trash2,
-  Upload,
   Users,
   Warehouse,
   X,
@@ -48,7 +47,7 @@ import {
 import { toast } from "sonner";
 
 import { useERP } from "@/contexts/ERPContext";
-import type { SupabaseDiagnosticsResult } from "@/lib/supabase-sync";
+import { DIRECT_ACCESS_SQL, type SupabaseDiagnosticsResult } from "@/lib/supabase-sync";
 import { PWAInstallButton } from "@/components/PWAInstallButton";
 import { OfflineIndicator } from "@/components/OfflineIndicator";
 import { Button } from "@/components/ui/button";
@@ -80,90 +79,102 @@ interface NavGroup {
 export const NAV_GROUPS: NavGroup[] = [
   {
     key: "overview",
-    label: "Home",
-    items: [{ id: "dashboard", label: "Dash", shortLabel: "Dash", icon: LayoutDashboard }],
+    label: "Overview",
+    items: [
+      { id: "dashboard", label: "Dashboard", shortLabel: "Dashboard", icon: LayoutDashboard },
+    ],
   },
   {
     key: "masters",
-    label: "Master",
-    items: [{ id: "masters", label: "Mast", shortLabel: "Mast", icon: Users }],
+    label: "Masters",
+    items: [{ id: "masters", label: "Masters", shortLabel: "Masters", icon: Users }],
   },
   {
     key: "trade",
-    label: "Trade",
+    label: "Trading",
     items: [
-      { id: "purchase", label: "Pur", shortLabel: "Pur", icon: ShoppingBag },
-      { id: "challan", label: "Chln", shortLabel: "Chln", icon: FileText },
-      { id: "sales", label: "Sale", shortLabel: "Sale", icon: Receipt },
-      { id: "purchase_return", label: "P-Ret", shortLabel: "P-Ret", icon: PackageMinus },
-      { id: "sales_return", label: "S-Ret", shortLabel: "S-Ret", icon: ArrowDownLeft },
+      { id: "purchase", label: "Purchase", shortLabel: "Purchase", icon: ShoppingBag },
+      { id: "challan", label: "Challans", shortLabel: "Challans", icon: FileText },
+      { id: "sales", label: "Sales Bill", shortLabel: "Sales Bill", icon: Receipt },
+      {
+        id: "purchase_return",
+        label: "Pur. Return",
+        shortLabel: "Pur. Return",
+        icon: PackageMinus,
+      },
+      { id: "sales_return", label: "Sales Ret.", shortLabel: "Sales Ret.", icon: ArrowDownLeft },
     ],
   },
   {
     key: "finance",
-    label: "Acct",
+    label: "Accounts",
     items: [
-      { id: "receipt", label: "Rcpt", shortLabel: "Rcpt", icon: ArrowDownLeft },
-      { id: "payment", label: "Pay", shortLabel: "Pay", icon: ArrowUpRight },
-      { id: "accounts", label: "Acct", shortLabel: "Acct", icon: BookOpen },
-      { id: "gst", label: "GST", shortLabel: "GST", icon: FileSpreadsheet },
+      { id: "receipt", label: "Receipts", shortLabel: "Receipts", icon: ArrowDownLeft },
+      { id: "payment", label: "Payments", shortLabel: "Payments", icon: ArrowUpRight },
+      { id: "accounts", label: "Accounts", shortLabel: "Accounts", icon: BookOpen },
+      { id: "gst", label: "GST Returns", shortLabel: "GST Returns", icon: FileSpreadsheet },
     ],
   },
   {
     key: "manufacturing",
-    label: "Stock",
+    label: "Inventory",
     items: [
-      { id: "beam", label: "Beam", shortLabel: "Beam", icon: Layers },
-      { id: "taka", label: "Taka", shortLabel: "Taka", icon: ScrollText },
-      { id: "stock", label: "Stk", shortLabel: "Stk", icon: Boxes },
-      { id: "store", label: "Store", shortLabel: "Store", icon: Warehouse },
-      { id: "production", label: "Prod", shortLabel: "Prod", icon: Factory },
-      { id: "quality_control", label: "QC", shortLabel: "QC", icon: ClipboardCheck },
+      { id: "beam", label: "Beam Stock", shortLabel: "Beam Stock", icon: Layers },
+      { id: "taka", label: "Taka Stock", shortLabel: "Taka Stock", icon: ScrollText },
+      { id: "stock", label: "Stock Book", shortLabel: "Stock Book", icon: Boxes },
+      { id: "store", label: "Store Room", shortLabel: "Store Room", icon: Warehouse },
+      { id: "production", label: "Production", shortLabel: "Production", icon: Factory },
+      {
+        id: "quality_control",
+        label: "Quality QC",
+        shortLabel: "Quality QC",
+        icon: ClipboardCheck,
+      },
     ],
   },
   {
     key: "analytics",
-    label: "Tools",
+    label: "Reports",
     items: [
-      { id: "reports", label: "Rep", shortLabel: "Rep", icon: BarChart3 },
-      { id: "barcode", label: "Code", shortLabel: "Code", icon: QrCode },
-      { id: "notifications", label: "Alert", shortLabel: "Alert", icon: Bell },
+      { id: "reports", label: "Reports", shortLabel: "Reports", icon: BarChart3 },
+      { id: "barcode", label: "QR Barcode", shortLabel: "QR Barcode", icon: QrCode },
+      { id: "notifications", label: "Alerts Log", shortLabel: "Alerts Log", icon: Bell },
     ],
   },
   {
     key: "system",
-    label: "Admin",
+    label: "System",
     items: [
-      { id: "settings", label: "Set", shortLabel: "Set", icon: Settings },
-      { id: "backup", label: "Bkp", shortLabel: "Bkp", icon: DatabaseBackup },
+      { id: "settings", label: "Settings", shortLabel: "Settings", icon: Settings },
+      { id: "backup", label: "Backup Data", shortLabel: "Backup Data", icon: DatabaseBackup },
     ],
   },
 ];
 
 const MODULE_TITLES: Record<MenuModuleId, string> = {
-  dashboard: "Dash",
-  masters: "Mast",
-  purchase: "Pur",
-  purchase_return: "P-Ret",
-  sales: "Sale",
-  sales_return: "S-Ret",
-  challan: "Chln",
-  receipt: "Rcpt",
-  payment: "Pay",
-  accounts: "Acct",
-  gst: "GST",
-  beam: "Beam",
-  taka: "Taka",
-  stock: "Stk",
-  store: "Store",
-  production: "Prod",
-  quality_control: "QC",
-  dispatch: "Disp",
-  reports: "Rep",
-  barcode: "Code",
-  notifications: "Alert",
-  settings: "Set",
-  backup: "Bkp",
+  dashboard: "Dashboard",
+  masters: "Masters",
+  purchase: "Purchase",
+  purchase_return: "Pur. Return",
+  sales: "Sales Bill",
+  sales_return: "Sales Ret.",
+  challan: "Challans",
+  receipt: "Receipts",
+  payment: "Payments",
+  accounts: "Accounts",
+  gst: "GST Returns",
+  beam: "Beam Stock",
+  taka: "Taka Stock",
+  stock: "Stock Book",
+  store: "Store Room",
+  production: "Production",
+  quality_control: "Quality QC",
+  dispatch: "Dispatch",
+  reports: "Reports",
+  barcode: "QR Barcode",
+  notifications: "Alerts Log",
+  settings: "Settings",
+  backup: "Backup Data",
 };
 
 const MODULE_COLORS: Record<MenuModuleId, { icon: string; active: string; soft: string }> = {
@@ -309,76 +320,88 @@ const MOBILE_CATEGORIES: Array<{
 }> = [
   {
     key: "dashboard",
-    label: "Dash",
+    label: "Dashboard",
     icon: LayoutDashboard,
-    items: [{ id: "dashboard", label: "Dash", shortLabel: "Dash", icon: LayoutDashboard }],
+    items: [
+      { id: "dashboard", label: "Dashboard", shortLabel: "Dashboard", icon: LayoutDashboard },
+    ],
   },
   {
     key: "masters",
-    label: "Mast",
+    label: "Masters",
     icon: Users,
-    items: [{ id: "masters", label: "Mast", shortLabel: "Mast", icon: Users }],
+    items: [{ id: "masters", label: "Masters", shortLabel: "Masters", icon: Users }],
   },
   {
     key: "trade",
-    label: "Trade",
+    label: "Trading",
     icon: ShoppingBag,
     items: [
-      { id: "purchase", label: "Pur", shortLabel: "Pur", icon: ShoppingBag },
-      { id: "challan", label: "Chln", shortLabel: "Chln", icon: FileText },
-      { id: "sales", label: "Sale", shortLabel: "Sale", icon: Receipt },
-      { id: "purchase_return", label: "P-Ret", shortLabel: "P-Ret", icon: PackageMinus },
-      { id: "sales_return", label: "S-Ret", shortLabel: "S-Ret", icon: ArrowDownLeft },
+      { id: "purchase", label: "Purchase", shortLabel: "Purchase", icon: ShoppingBag },
+      { id: "challan", label: "Challans", shortLabel: "Challans", icon: FileText },
+      { id: "sales", label: "Sales Bill", shortLabel: "Sales Bill", icon: Receipt },
+      {
+        id: "purchase_return",
+        label: "Pur. Return",
+        shortLabel: "Pur. Return",
+        icon: PackageMinus,
+      },
+      { id: "sales_return", label: "Sales Ret.", shortLabel: "Sales Ret.", icon: ArrowDownLeft },
     ],
   },
   {
     key: "finance",
-    label: "Acct",
+    label: "Accounts",
     icon: BookOpen,
     items: [
-      { id: "receipt", label: "Rcpt", shortLabel: "Rcpt", icon: ArrowDownLeft },
-      { id: "payment", label: "Pay", shortLabel: "Pay", icon: ArrowUpRight },
-      { id: "accounts", label: "Acct", shortLabel: "Acct", icon: BookOpen },
-      { id: "gst", label: "GST", shortLabel: "GST", icon: FileSpreadsheet },
+      { id: "receipt", label: "Receipts", shortLabel: "Receipts", icon: ArrowDownLeft },
+      { id: "payment", label: "Payments", shortLabel: "Payments", icon: ArrowUpRight },
+      { id: "accounts", label: "Accounts", shortLabel: "Accounts", icon: BookOpen },
+      { id: "gst", label: "GST Returns", shortLabel: "GST Returns", icon: FileSpreadsheet },
     ],
   },
   {
     key: "stock",
-    label: "Stock",
+    label: "Inventory",
     icon: Boxes,
     items: [
-      { id: "beam", label: "Beam", shortLabel: "Beam", icon: Layers },
-      { id: "taka", label: "Taka", shortLabel: "Taka", icon: ScrollText },
-      { id: "stock", label: "Stk", shortLabel: "Stk", icon: Boxes },
-      { id: "store", label: "Store", shortLabel: "Store", icon: Warehouse },
-      { id: "production", label: "Prod", shortLabel: "Prod", icon: Factory },
-      { id: "quality_control", label: "QC", shortLabel: "QC", icon: ClipboardCheck },
+      { id: "beam", label: "Beam Stock", shortLabel: "Beam Stock", icon: Layers },
+      { id: "taka", label: "Taka Stock", shortLabel: "Taka Stock", icon: ScrollText },
+      { id: "stock", label: "Stock Book", shortLabel: "Stock Book", icon: Boxes },
+      { id: "store", label: "Store Room", shortLabel: "Store Room", icon: Warehouse },
+      { id: "production", label: "Production", shortLabel: "Production", icon: Factory },
+      {
+        id: "quality_control",
+        label: "Quality QC",
+        shortLabel: "Quality QC",
+        icon: ClipboardCheck,
+      },
     ],
   },
   {
     key: "reports",
-    label: "Tools",
+    label: "Reports",
     icon: BarChart3,
     items: [
-      { id: "reports", label: "Rep", shortLabel: "Rep", icon: BarChart3 },
-      { id: "barcode", label: "Code", shortLabel: "Code", icon: QrCode },
-      { id: "notifications", label: "Alert", shortLabel: "Alert", icon: Bell },
+      { id: "reports", label: "Reports", shortLabel: "Reports", icon: BarChart3 },
+      { id: "barcode", label: "QR Barcode", shortLabel: "QR Barcode", icon: QrCode },
+      { id: "notifications", label: "Alerts Log", shortLabel: "Alerts Log", icon: Bell },
     ],
   },
   {
     key: "settings",
-    label: "Set",
+    label: "Settings",
     icon: Settings,
     items: [
-      { id: "settings", label: "Set", shortLabel: "Set", icon: Settings },
-      { id: "backup", label: "Bkp", shortLabel: "Bkp", icon: DatabaseBackup },
+      { id: "settings", label: "Settings", shortLabel: "Settings", icon: Settings },
+      { id: "backup", label: "Backup Data", shortLabel: "Backup Data", icon: DatabaseBackup },
     ],
   },
   {
     key: "scan",
-    label: "Scan",
+    label: "QR Scanner",
     icon: QrCode,
-    items: [{ id: "taka", label: "Scan", shortLabel: "Scan", icon: QrCode }],
+    items: [{ id: "taka", label: "QR Scanner", shortLabel: "QR Scanner", icon: QrCode }],
   },
 ];
 
@@ -392,11 +415,7 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
     saveCompany,
     deleteCompany,
     cloudSync,
-    signInSupabase,
-    signUpSupabase,
-    signOutSupabase,
-    syncNowWithSupabase,
-    pushLocalToSupabase,
+    connectDirectSupabase,
     runCloudDiagnostics,
     allVouchers,
     appPrefs,
@@ -405,10 +424,6 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
     masters,
   } = useERP();
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
-  const [authBusy, setAuthBusy] = useState(false);
   const [diagBusy, setDiagBusy] = useState(false);
   const [diagResult, setDiagResult] = useState<SupabaseDiagnosticsResult | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -530,7 +545,9 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
     } catch {
       // Ignore storage restrictions
     }
-    void updateAppPrefs({ darkMode: next });
+    void updateAppPrefs({ darkMode: next }).catch(() => {
+      // Theme still applies locally when not connected to Supabase
+    });
   };
 
   const toggleGroup = (key: string) => {
@@ -552,8 +569,16 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
   const selectedMobileCat = visibleMobileCategories.find((c) => c.key === activeMobileCategory);
 
   const renderSidebar = (isMobileDrawer: boolean) => (
-    <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
-      <div className="flex h-10 items-center justify-between border-b px-1">
+    <div
+      className={`flex h-full flex-col bg-sidebar text-sidebar-foreground ${
+        isMobileDrawer ? "" : "w-[114px]"
+      }`}
+    >
+      <div
+        className={`flex h-10 items-center justify-between border-b px-1 ${
+          isMobileDrawer ? "" : "w-[110px]"
+        }`}
+      >
         <button
           type="button"
           onClick={() => {
@@ -592,17 +617,22 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto p-1 space-y-0">
-        {NAV_GROUPS.map((group) => {
+      <nav
+        className={`flex-1 overflow-y-auto p-1 space-y-0 ${isMobileDrawer ? "" : "w-[111.227px]"}`}
+      >
+        {NAV_GROUPS.map((group, groupIndex) => {
           const visibleItems = group.items.filter((item) => isModuleEnabled(item.id));
           if (visibleItems.length === 0) return null;
           const isCollapsed = !!collapsedGroups[group.key];
+          const isFirstGroup = !isMobileDrawer && groupIndex === 0;
           return (
-            <div key={group.key}>
+            <div key={group.key} className={isFirstGroup ? "w-[108.89px]" : undefined}>
               <button
                 type="button"
                 onClick={() => toggleGroup(group.key)}
-                className="flex w-full items-center justify-between px-1 py-0.5 text-[11px] font-semibold tracking-wide text-muted-foreground hover:text-foreground"
+                className={`flex items-center justify-between px-1 py-0.5 text-[11px] font-semibold tracking-wide text-muted-foreground hover:text-foreground ${
+                  isFirstGroup ? "w-[107px]" : "w-full"
+                }`}
               >
                 <span>{group.label}</span>
                 {isCollapsed ? (
@@ -613,12 +643,13 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
               </button>
               {!isCollapsed && (
                 <div
-                  className={isMobileDrawer ? "grid grid-cols-4 gap-1" : "flex flex-col gap-0.5"}
+                  className={isMobileDrawer ? "grid grid-cols-3 gap-1" : "flex flex-col gap-0.5"}
                 >
-                  {visibleItems.map((item) => {
+                  {visibleItems.map((item, itemIndex) => {
                     const Icon = item.icon;
                     const active = activeModule === item.id;
                     const mc = MODULE_COLORS[item.id];
+                    const isFirstItem = isFirstGroup && itemIndex === 0;
                     return (
                       <button
                         key={item.id}
@@ -634,7 +665,9 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
                                   ? `${mc.active} shadow-sm`
                                   : `${mc.soft} text-sidebar-foreground hover:brightness-95`
                               }`
-                            : `flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-semibold transition-all whitespace-nowrap border ${
+                            : `flex ${
+                                isFirstItem ? "w-[108px]" : "w-full"
+                              } items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-semibold transition-all whitespace-nowrap border ${
                                 active
                                   ? `${mc.active} shadow-sm`
                                   : "border-transparent text-sidebar-foreground hover:bg-indigo-50/80 dark:hover:bg-indigo-950/40"
@@ -662,7 +695,11 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
             variant="secondary"
             size="sm"
             className="w-full justify-start gap-1 text-xs h-7"
-            onClick={() => void loadSampleMillData()}
+            onClick={() =>
+              void loadSampleMillData().catch((err) =>
+                toast.error(err instanceof Error ? err.message : "Failed to load sample data"),
+              )
+            }
           >
             <PackagePlus className="h-3.5 w-3.5" />
             Sample
@@ -697,7 +734,7 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
   return (
     <div className="app-shell-root flex min-h-screen bg-background text-foreground">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-52 shrink-0 border-r no-print sticky top-0 h-screen">
+      <aside className="hidden lg:block w-[116px] shrink-0 border-r no-print sticky top-0 h-screen">
         {renderSidebar(false)}
       </aside>
 
@@ -766,24 +803,47 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
             <button
               type="button"
               onClick={() => setCloudModalOpen(true)}
-              title={cloudSync.error ? `Supabase Error: ${cloudSync.error}` : "Supabase Cloud Sync"}
-              className={`inline-flex h-7 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium shrink-0 transition-colors ${
+              title={
                 cloudSync.error
-                  ? "border-red-300 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950/60 dark:text-red-300"
+                  ? `Supabase Error: ${cloudSync.error}`
                   : cloudSync.connected
-                    ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    ? cloudSync.realtimeLive
+                      ? "Connected to Supabase (Red dot = Connected)"
+                      : "Connected to Supabase — reconnecting real-time..."
+                    : "Not connected to Supabase — Click to connect directly"
+              }
+              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium shrink-0 transition-colors ${
+                cloudSync.connected
+                  ? "border-red-300 bg-red-50/90 text-red-700 dark:border-red-800 dark:bg-red-950/60 dark:text-red-300"
+                  : cloudSync.error
+                    ? "border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
                     : "border-indigo-200/90 bg-background/90 text-muted-foreground hover:text-foreground dark:border-indigo-700/70"
               }`}
             >
-              {cloudSync.error ? (
-                <AlertTriangle className="h-3.5 w-3.5" />
+              {cloudSync.syncing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
               ) : cloudSync.connected ? (
-                <Cloud className="h-3.5 w-3.5" />
+                <span
+                  aria-label="Connected to Supabase"
+                  className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center"
+                >
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
+                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-600" />
+                </span>
               ) : (
-                <CloudOff className="h-3.5 w-3.5" />
+                <span
+                  aria-label="Not connected to Supabase"
+                  className="inline-flex h-2.5 w-2.5 rounded-full bg-slate-400/70 shrink-0"
+                />
               )}
-              <span className="hidden md:inline">
-                {cloudSync.error ? "Sync Err" : cloudSync.connected ? "Cloud" : "Sync"}
+              <span className="text-[10px] sm:text-[11px] font-semibold whitespace-nowrap">
+                {cloudSync.connected
+                  ? cloudSync.syncing
+                    ? "Saving"
+                    : cloudSync.pendingCount > 0
+                      ? `Sync (${cloudSync.pendingCount})`
+                      : "Live"
+                  : "Sync"}
               </span>
             </button>
             <PWAInstallButton />
@@ -1162,26 +1222,42 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
           </DialogHeader>
 
           <div className="space-y-3 text-xs">
-            <div className="flex items-center justify-between rounded-md border bg-muted/40 p-2.5">
-              <div>
-                <div className="font-semibold">
-                  {cloudSync.connected
-                    ? `Connected · ${cloudSync.userEmail || "Signed In"}`
-                    : cloudSync.configured
-                      ? "Ready to sign in"
-                      : "Environment setup needed"}
+            <div className="flex items-center justify-between rounded-md border bg-muted/40 p-2.5 gap-2">
+              <div className="min-w-0">
+                <div className="font-semibold flex items-center gap-1.5">
+                  {cloudSync.connected ? (
+                    <span className="inline-flex h-2.5 w-2.5 rounded-full bg-red-600 shrink-0" />
+                  ) : (
+                    <span className="inline-flex h-2.5 w-2.5 rounded-full bg-slate-400/70 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {cloudSync.connected
+                      ? "Connected directly to Supabase"
+                      : cloudSync.configured
+                        ? "Not connected — Direct connection"
+                        : "Environment setup needed"}
+                  </span>
                 </div>
                 <div className="text-[11px] text-muted-foreground">
                   {cloudSync.connected
-                    ? cloudSync.realtimeLive
-                      ? "Real-time updates active across all tables"
-                      : "Connected — connecting real-time channel..."
+                    ? cloudSync.pendingCount > 0
+                      ? `${cloudSync.pendingCount} pending change(s) queued — syncing automatically...`
+                      : cloudSync.realtimeLive
+                        ? "Direct real-time sync active across all devices (No sign-in needed)"
+                        : "Reconnecting real-time channel (auto-sync active)..."
                     : cloudSync.configured
-                      ? `Sign in with Supabase Auth (${cloudSync.projectHost || "configured"})`
+                      ? `Direct workspace sync (${cloudSync.projectHost || "configured"}) — No sign-in required`
                       : "Set SUPABASE_URL & SUPABASE_PUBLISHABLE_KEY (or VITE_*) in Secrets/Env"}
                 </div>
+                {cloudSync.connected && cloudSync.lastSyncedAt && (
+                  <div className="text-[10px] text-muted-foreground/80 mt-0.5">
+                    Last synced: {new Date(cloudSync.lastSyncedAt).toLocaleTimeString()}
+                  </div>
+                )}
               </div>
-              {cloudSync.syncing && <Loader2 className="h-4 w-4 animate-spin text-primary" />}
+              {cloudSync.syncing && (
+                <Loader2 className="h-4 w-4 animate-spin text-primary shrink-0" />
+              )}
             </div>
 
             {cloudSync.error && (
@@ -1209,95 +1285,75 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
             )}
 
             {cloudSync.configured && !cloudSync.connected && (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setAuthBusy(true);
-                  try {
-                    if (authMode === "signin") {
-                      await signInSupabase(authEmail, authPassword);
-                    } else {
-                      await signUpSupabase(authEmail, authPassword);
-                    }
-                    setAuthPassword("");
-                  } catch (err) {
-                    toast.error(err instanceof Error ? err.message : "Authentication failed");
-                  } finally {
-                    setAuthBusy(false);
-                  }
-                }}
-                className="space-y-2.5"
-              >
-                <div>
-                  <Label className="text-[11px]">Email</Label>
-                  <Input
-                    type="email"
-                    required
-                    value={authEmail}
-                    onChange={(e) => setAuthEmail(e.target.value)}
-                    placeholder="you@company.com"
-                    className="h-8 text-xs"
-                  />
-                </div>
-                <div>
-                  <Label className="text-[11px]">Password</Label>
-                  <Input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
-                    className="h-8 text-xs"
-                  />
-                </div>
-                <div className="flex items-center justify-between pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setAuthMode((m) => (m === "signin" ? "signup" : "signin"))}
-                    className="text-[11px] text-primary hover:underline"
-                  >
-                    {authMode === "signin" ? "Create new account" : "Already have an account?"}
-                  </button>
-                  <Button type="submit" size="sm" disabled={authBusy} className="h-8 text-xs">
-                    {authBusy && <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />}
-                    {authMode === "signin" ? "Sign In & Sync" : "Sign Up"}
-                  </Button>
-                </div>
-              </form>
+              <div className="space-y-2">
+                {cloudSync.error &&
+                  (cloudSync.error.includes("42501") ||
+                    cloudSync.error.toLowerCase().includes("rls")) && (
+                    <div className="rounded-md border border-amber-300 bg-amber-50/80 dark:border-amber-800 dark:bg-amber-950/40 p-2.5 space-y-2 text-[11px]">
+                      <div className="font-semibold text-amber-800 dark:text-amber-200">
+                        1-Time Supabase Setup (Direct Access — No Login)
+                      </div>
+                      <p className="text-amber-700 dark:text-amber-300 leading-relaxed">
+                        Run the Direct Access SQL once in your Supabase Dashboard → SQL Editor so
+                        all devices connect directly with no email/password required.
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-[11px] gap-1.5 border-amber-400"
+                        onClick={() => {
+                          void navigator.clipboard
+                            .writeText(DIRECT_ACCESS_SQL)
+                            .then(() =>
+                              toast.success(
+                                "Direct Access SQL copied! Paste & Run in Supabase SQL Editor.",
+                              ),
+                            )
+                            .catch(() => toast.error("Copy failed — download SQL script below."));
+                        }}
+                      >
+                        <Copy className="h-3 w-3" /> Copy Direct Access SQL
+                      </Button>
+                    </div>
+                  )}
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={cloudSync.syncing}
+                  className="w-full h-8 text-xs gap-1.5"
+                  onClick={() => void connectDirectSupabase(true)}
+                >
+                  {cloudSync.syncing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  Connect Directly to Supabase
+                </Button>
+              </div>
             )}
 
             {cloudSync.connected && (
-              <div className="grid grid-cols-2 gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-8 text-xs gap-1"
-                  disabled={cloudSync.syncing}
-                  onClick={() => void syncNowWithSupabase()}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" /> Pull Latest
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-8 text-xs gap-1"
-                  disabled={cloudSync.syncing}
-                  onClick={() => void pushLocalToSupabase()}
-                >
-                  <Upload className="h-3.5 w-3.5" /> Upload Local
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="col-span-2 h-8 text-xs gap-1 text-destructive hover:text-destructive"
-                  onClick={() => void signOutSupabase()}
-                >
-                  <LogOut className="h-3.5 w-3.5" /> Sign Out
-                </Button>
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <div className="rounded-md border border-emerald-200 bg-emerald-50/70 dark:border-emerald-900 dark:bg-emerald-950/40 px-2.5 py-2">
+                  <div className="font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-1">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    Auto-Pull ON
+                  </div>
+                  <div className="text-[10px] text-emerald-700/80 dark:text-emerald-400/80 mt-0.5">
+                    Real-time + auto refresh
+                  </div>
+                </div>
+                <div className="rounded-md border border-emerald-200 bg-emerald-50/70 dark:border-emerald-900 dark:bg-emerald-950/40 px-2.5 py-2">
+                  <div className="font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-1">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    Auto-Push ON
+                  </div>
+                  <div className="text-[10px] text-emerald-700/80 dark:text-emerald-400/80 mt-0.5">
+                    Every save syncs live
+                  </div>
+                </div>
               </div>
             )}
 
@@ -1336,14 +1392,8 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
                       </strong>
                     </span>
                     <span>
-                      Auth:{" "}
-                      <strong
-                        className={diagResult.signedIn ? "text-emerald-600" : "text-amber-600"}
-                      >
-                        {diagResult.signedIn
-                          ? diagResult.userEmail || "Signed in"
-                          : "Not signed in"}
-                      </strong>
+                      Mode:{" "}
+                      <strong className="text-emerald-600">Direct (No Sign-In Required)</strong>
                     </span>
                   </div>
                   {diagResult.summaryError && (

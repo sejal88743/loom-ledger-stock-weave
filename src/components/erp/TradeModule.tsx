@@ -3290,9 +3290,13 @@ export const TradeModule: React.FC<{
                                     size="icon"
                                     className="h-7 w-7 text-destructive"
                                     onClick={() => {
-                                      void cancelVoucher(v).then(() =>
-                                        toast.success(`Cancelled ${v.voucherNumber}`),
-                                      );
+                                      void cancelVoucher(v)
+                                        .then(() => toast.success(`Cancelled ${v.voucherNumber}`))
+                                        .catch((err) =>
+                                          toast.error(
+                                            err instanceof Error ? err.message : "Cancel failed",
+                                          ),
+                                        );
                                     }}
                                     title="Cancel Challan"
                                   >
@@ -3459,9 +3463,13 @@ export const TradeModule: React.FC<{
                                     size="icon"
                                     className="h-7 w-7 text-destructive"
                                     onClick={() => {
-                                      void cancelVoucher(v).then(() =>
-                                        toast.success(`Cancelled ${v.voucherNumber}`),
-                                      );
+                                      void cancelVoucher(v)
+                                        .then(() => toast.success(`Cancelled ${v.voucherNumber}`))
+                                        .catch((err) =>
+                                          toast.error(
+                                            err instanceof Error ? err.message : "Cancel failed",
+                                          ),
+                                        );
                                     }}
                                     title="Cancel Voucher"
                                   >

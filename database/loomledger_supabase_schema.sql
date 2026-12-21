@@ -22,8 +22,8 @@
 -- SECURITY NOTE:
 --   • Do NOT store API keys (GEMINI_API_KEY, SUPABASE_SECRET_KEY, etc.) inside
 --     database tables or browser code.
---   • Row Level Security (RLS) is enabled on ALL tables and restricts access to
---     authenticated workspace owners and active staff members.
+--   • Direct Access RLS policies allow anon & authenticated clients to sync
+--     directly across devices without requiring email/password sign-in.
 -- =============================================================================
 
 create extension if not exists pgcrypto;
@@ -478,29 +478,8 @@ create trigger trg_operations_updated_at
 
 -- -----------------------------------------------------------------------------
 -- ROW LEVEL SECURITY (RLS)
--- Authenticated users only: workspace owner or active staff member.
+-- Direct access enabled (no sign-in required).
 -- -----------------------------------------------------------------------------
-create or replace function public.has_workspace_access(target_ws text)
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select auth.uid() is not null and (
-    exists (
-      select 1 from public.workspaces w
-      where w.id = target_ws and w.owner_id = auth.uid()::text
-    )
-    or exists (
-      select 1 from public.staff_members s
-      where s.workspace_id = target_ws
-        and (s.uid = auth.uid()::text or lower(s.email) = lower(coalesce(auth.jwt()->>'email', '')))
-        and s.active = true
-    )
-  );
-$$;
-
 alter table public.workspaces enable row level security;
 alter table public.companies enable row level security;
 alter table public.staff_members enable row level security;
@@ -513,64 +492,54 @@ alter table public.ledger_entries enable row level security;
 alter table public.operations enable row level security;
 
 drop policy if exists ws_access on public.workspaces;
-create policy ws_access on public.workspaces
-  for all
-  using (auth.uid() is not null and (owner_id = auth.uid()::text or public.has_workspace_access(id)))
-  with check (auth.uid() is not null and (owner_id = auth.uid()::text or public.has_workspace_access(id)));
+drop policy if exists workspaces_direct_access on public.workspaces;
+create policy workspaces_direct_access on public.workspaces
+  for all to anon, authenticated using (true) with check (true);
 
 drop policy if exists companies_access on public.companies;
-create policy companies_access on public.companies
-  for all
-  using (public.has_workspace_access(workspace_id))
-  with check (public.has_workspace_access(workspace_id));
+drop policy if exists companies_direct_access on public.companies;
+create policy companies_direct_access on public.companies
+  for all to anon, authenticated using (true) with check (true);
 
 drop policy if exists staff_access on public.staff_members;
-create policy staff_access on public.staff_members
-  for all
-  using (public.has_workspace_access(workspace_id))
-  with check (public.has_workspace_access(workspace_id));
+drop policy if exists staff_members_direct_access on public.staff_members;
+create policy staff_members_direct_access on public.staff_members
+  for all to anon, authenticated using (true) with check (true);
 
 drop policy if exists masters_access on public.masters;
-create policy masters_access on public.masters
-  for all
-  using (public.has_workspace_access(workspace_id))
-  with check (public.has_workspace_access(workspace_id));
+drop policy if exists masters_direct_access on public.masters;
+create policy masters_direct_access on public.masters
+  for all to anon, authenticated using (true) with check (true);
 
 drop policy if exists vouchers_access on public.vouchers;
-create policy vouchers_access on public.vouchers
-  for all
-  using (public.has_workspace_access(workspace_id))
-  with check (public.has_workspace_access(workspace_id));
+drop policy if exists vouchers_direct_access on public.vouchers;
+create policy vouchers_direct_access on public.vouchers
+  for all to anon, authenticated using (true) with check (true);
 
 drop policy if exists beams_access on public.beams;
-create policy beams_access on public.beams
-  for all
-  using (public.has_workspace_access(workspace_id))
-  with check (public.has_workspace_access(workspace_id));
+drop policy if exists beams_direct_access on public.beams;
+create policy beams_direct_access on public.beams
+  for all to anon, authenticated using (true) with check (true);
 
 drop policy if exists takas_access on public.takas;
-create policy takas_access on public.takas
-  for all
-  using (public.has_workspace_access(workspace_id))
-  with check (public.has_workspace_access(workspace_id));
+drop policy if exists takas_direct_access on public.takas;
+create policy takas_direct_access on public.takas
+  for all to anon, authenticated using (true) with check (true);
 
 drop policy if exists stock_ledger_access on public.stock_ledger;
-create policy stock_ledger_access on public.stock_ledger
-  for all
-  using (public.has_workspace_access(workspace_id))
-  with check (public.has_workspace_access(workspace_id));
+drop policy if exists stock_ledger_direct_access on public.stock_ledger;
+create policy stock_ledger_direct_access on public.stock_ledger
+  for all to anon, authenticated using (true) with check (true);
 
 drop policy if exists ledger_entries_access on public.ledger_entries;
-create policy ledger_entries_access on public.ledger_entries
-  for all
-  using (public.has_workspace_access(workspace_id))
-  with check (public.has_workspace_access(workspace_id));
+drop policy if exists ledger_entries_direct_access on public.ledger_entries;
+create policy ledger_entries_direct_access on public.ledger_entries
+  for all to anon, authenticated using (true) with check (true);
 
 drop policy if exists operations_access on public.operations;
-create policy operations_access on public.operations
-  for all
-  using (public.has_workspace_access(workspace_id))
-  with check (public.has_workspace_access(workspace_id));
+drop policy if exists operations_direct_access on public.operations;
+create policy operations_direct_access on public.operations
+  for all to anon, authenticated using (true) with check (true);
 
 -- -----------------------------------------------------------------------------
 -- ENABLE SUPABASE REALTIME ON ALL TABLES (Idempotent)
@@ -631,7 +600,7 @@ grant select, insert, update, delete on table
   public.stock_ledger,
   public.ledger_entries,
   public.operations
-to authenticated;
+to anon, authenticated;
 
 notify pgrst, 'reload schema';
 

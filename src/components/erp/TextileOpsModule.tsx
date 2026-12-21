@@ -404,7 +404,11 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         variant="ghost"
                         size="icon"
                         className="h-7 w-7 text-destructive"
-                        onClick={() => void deleteBeam(b.id)}
+                        onClick={() =>
+                          void deleteBeam(b.id).catch((err) =>
+                            toast.error(err instanceof Error ? err.message : "Delete failed"),
+                          )
+                        }
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
@@ -729,9 +733,14 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
             details: { design: r["Design"] || "", colour: r["Colour"] || "" },
           };
         });
-      const cnt = await bulkSaveTakas(items);
-      toast.success(`Imported ${cnt} Takas from CSV`);
-      e.target.value = "";
+      try {
+        const cnt = await bulkSaveTakas(items);
+        toast.success(`Imported ${cnt} Takas from CSV`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "CSV Taka import failed");
+      } finally {
+        e.target.value = "";
+      }
     };
 
     const handleSplitTaka = async (e: React.FormEvent) => {
@@ -1029,7 +1038,11 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                           variant="ghost"
                           size="icon"
                           className="h-7 w-7 text-destructive"
-                          onClick={() => void deleteTaka(t.id)}
+                          onClick={() =>
+                            void deleteTaka(t.id).catch((err) =>
+                              toast.error(err instanceof Error ? err.message : "Delete failed"),
+                            )
+                          }
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
@@ -2588,7 +2601,11 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         variant="ghost"
                         size="icon"
                         className="h-7 w-7 text-destructive"
-                        onClick={() => void deleteOperation(o.id)}
+                        onClick={() =>
+                          void deleteOperation(o.id).catch((err) =>
+                            toast.error(err instanceof Error ? err.message : "Delete failed"),
+                          )
+                        }
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>

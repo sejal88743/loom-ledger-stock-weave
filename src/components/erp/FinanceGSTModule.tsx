@@ -1119,16 +1119,22 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
                                   variant="outline"
                                   size="sm"
                                   className="h-7 px-2 text-[11px]"
-                                  onClick={() => {
+                                  onClick={async () => {
                                     const nextStatus = intStatus === "paid" ? "pending" : "paid";
-                                    void updateVoucherInterestStatus(
-                                      v.id,
-                                      nextStatus,
-                                      nextStatus === "paid" ? intAmt : 0,
-                                    );
-                                    toast.success(
-                                      `${v.voucherNumber} interest marked ${nextStatus.toUpperCase()}`,
-                                    );
+                                    try {
+                                      await updateVoucherInterestStatus(
+                                        v.id,
+                                        nextStatus,
+                                        nextStatus === "paid" ? intAmt : 0,
+                                      );
+                                      toast.success(
+                                        `${v.voucherNumber} interest marked ${nextStatus.toUpperCase()}`,
+                                      );
+                                    } catch (err) {
+                                      toast.error(
+                                        err instanceof Error ? err.message : "Update failed",
+                                      );
+                                    }
                                   }}
                                 >
                                   {intStatus === "paid" ? "Mark Pending" : "Mark Paid"}
@@ -1186,7 +1192,13 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
                                 variant="ghost"
                                 size="icon"
                                 className="h-7 w-7 text-destructive"
-                                onClick={() => void cancelVoucher(v)}
+                                onClick={() =>
+                                  void cancelVoucher(v).catch((err) =>
+                                    toast.error(
+                                      err instanceof Error ? err.message : "Cancel failed",
+                                    ),
+                                  )
+                                }
                               >
                                 <XCircle className="h-3.5 w-3.5" />
                               </Button>
@@ -1555,7 +1567,11 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
                             <input
                               type="checkbox"
                               checked={le.reconciled}
-                              onChange={() => void toggleLedgerReconciled(le)}
+                              onChange={() =>
+                                void toggleLedgerReconciled(le).catch((err) =>
+                                  toast.error(err instanceof Error ? err.message : "Update failed"),
+                                )
+                              }
                             />
                           </td>
                         )}

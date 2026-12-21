@@ -65,6 +65,46 @@ export interface SupabaseTableCheck {
   error?: string;
 }
 
+export const DIRECT_WORKSPACE_ID = "ws_main";
+export const DIRECT_OWNER_ID = "direct_shared";
+
+export const DIRECT_ACCESS_SQL = `-- LoomLedger Direct Access (No Sign-In Required)
+-- Run once in: Supabase Dashboard -> SQL Editor -> New Query -> Run
+
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on table
+  public.workspaces,
+  public.companies,
+  public.staff_members,
+  public.masters,
+  public.vouchers,
+  public.beams,
+  public.takas,
+  public.stock_ledger,
+  public.ledger_entries,
+  public.operations
+to anon, authenticated;
+
+do $$
+declare
+  tbl text;
+  tables text[] := array[
+    'workspaces', 'companies', 'staff_members', 'masters', 'vouchers',
+    'beams', 'takas', 'stock_ledger', 'ledger_entries', 'operations'
+  ];
+begin
+  foreach tbl in array tables loop
+    execute format('drop policy if exists %I on public.%I', tbl || '_direct_access', tbl);
+    execute format(
+      'create policy %I on public.%I for all to anon, authenticated using (true) with check (true)',
+      tbl || '_direct_access',
+      tbl
+    );
+  end loop;
+end $$;
+
+notify pgrst, 'reload schema';`;
+
 export interface SupabaseDiagnosticsResult {
   configured: boolean;
   projectHost: string;
@@ -807,6 +847,79 @@ async function deleteByIds(
 // -----------------------------------------------------------------------------
 // Workspace Boot, Load, Full Push, Diff Sync & Realtime
 // -----------------------------------------------------------------------------
+export function isRlsBlockedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return (
+    msg.includes("42501") ||
+    msg.toLowerCase().includes("row-level security") ||
+    msg.toLowerCase().includes("permission denied")
+  );
+}
+
+export async function findOrCreateDirectWorkspace(
+  fallbackState: SyncableDBState,
+  workspaceId = DIRECT_WORKSPACE_ID,
+  ownerId = DIRECT_OWNER_ID,
+): Promise<{ workspaceId: string; ownerId: string; isNew: boolean }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error("Supabase is not configured.");
+
+  // 1. Check for existing shared workspace directly (no sign-in required)
+  const { data: existingWs, error: selectErr } = await supabase
+    .from("workspaces")
+    .select("*")
+    .eq("id", workspaceId)
+    .maybeSingle();
+
+  if (selectErr) {
+    if (isRlsBlockedError(selectErr)) {
+      throw new Error(
+        "Supabase RLS is blocking direct access (42501). Run the 1-time Direct Access SQL in Supabase SQL Editor — no sign-in needed.",
+      );
+    }
+    throw new Error(formatSupabaseError("workspaces", selectErr));
+  }
+
+  if (existingWs) {
+    const row = existingWs as Record<string, unknown>;
+    return {
+      workspaceId: asString(row["id"], workspaceId),
+      ownerId: asString(row["owner_id"], ownerId),
+      isNew: false,
+    };
+  }
+
+  // 2. Try creating the shared workspace directly (also verifies write permission)
+  const wsRow = workspaceToRow(
+    fallbackState.workspace,
+    workspaceId,
+    ownerId,
+    fallbackState.activeCompanyId,
+  );
+  const { error: createErr } = await supabase
+    .from("workspaces")
+    .upsert(wsRow, { onConflict: "id" });
+
+  if (createErr) {
+    if (isRlsBlockedError(createErr)) {
+      throw new Error(
+        "Supabase RLS is blocking direct access (42501). Run the 1-time Direct Access SQL in Supabase SQL Editor — no sign-in needed.",
+      );
+    }
+    throw new Error(formatSupabaseError("workspaces", createErr));
+  }
+
+  if (fallbackState.companies.length > 0) {
+    await upsertChunks(
+      supabase,
+      "companies",
+      fallbackState.companies.map((c) => companyToRow(c, workspaceId, ownerId)),
+    );
+  }
+
+  return { workspaceId, ownerId, isNew: true };
+}
+
 export async function findOrCreateUserWorkspace(
   userId: string,
   userEmail: string,
@@ -891,40 +1004,137 @@ export async function findOrCreateUserWorkspace(
   return { workspaceId, ownerId: userId, isNew: true };
 }
 
+export type SyncTableName = Exclude<(typeof SUPABASE_TABLE_NAMES)[number], "workspaces">;
+
+export interface PendingSyncOps {
+  workspaceId: string;
+  workspaceDirty: boolean;
+  upserts: Record<SyncTableName, string[]>;
+  deletes: Record<SyncTableName, string[]>;
+}
+
+const SYNC_DATA_TABLES: readonly SyncTableName[] = [
+  "companies",
+  "staff_members",
+  "masters",
+  "vouchers",
+  "beams",
+  "takas",
+  "stock_ledger",
+  "ledger_entries",
+  "operations",
+] as const;
+
+export function createEmptyPendingSyncOps(workspaceId = ""): PendingSyncOps {
+  return {
+    workspaceId,
+    workspaceDirty: false,
+    upserts: {
+      companies: [],
+      staff_members: [],
+      masters: [],
+      vouchers: [],
+      beams: [],
+      takas: [],
+      stock_ledger: [],
+      ledger_entries: [],
+      operations: [],
+    },
+    deletes: {
+      companies: [],
+      staff_members: [],
+      masters: [],
+      vouchers: [],
+      beams: [],
+      takas: [],
+      stock_ledger: [],
+      ledger_entries: [],
+      operations: [],
+    },
+  };
+}
+
+export function countPendingSyncOps(ops: PendingSyncOps): number {
+  let total = ops.workspaceDirty ? 1 : 0;
+  for (const t of SYNC_DATA_TABLES) {
+    total += ops.upserts[t].length + ops.deletes[t].length;
+  }
+  return total;
+}
+
+export function mergePendingSyncOps(base: PendingSyncOps, delta: PendingSyncOps): PendingSyncOps {
+  const next = createEmptyPendingSyncOps(delta.workspaceId || base.workspaceId);
+  next.workspaceDirty = base.workspaceDirty || delta.workspaceDirty;
+
+  for (const t of SYNC_DATA_TABLES) {
+    const upsertSet = new Set(base.upserts[t]);
+    const deleteSet = new Set(base.deletes[t]);
+
+    for (const id of delta.upserts[t]) {
+      upsertSet.add(id);
+      deleteSet.delete(id);
+    }
+    for (const id of delta.deletes[t]) {
+      deleteSet.add(id);
+      upsertSet.delete(id);
+    }
+
+    next.upserts[t] = [...upsertSet];
+    next.deletes[t] = [...deleteSet];
+  }
+  return next;
+}
+
+async function fetchAllTableRows(
+  supabase: SupabaseClient,
+  table: SyncTableName,
+  workspaceId: string,
+  orderColumn = "id",
+): Promise<Record<string, unknown>[]> {
+  const PAGE_SIZE = 1000;
+  const rows: Record<string, unknown>[] = [];
+  let from = 0;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from(table)
+      .select("*")
+      .eq("workspace_id", workspaceId)
+      .order(orderColumn, { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+    if (error) throw new Error(formatSupabaseError(table, error));
+    const batch = (data ?? []) as Record<string, unknown>[];
+    rows.push(...batch);
+    if (batch.length < PAGE_SIZE) break;
+    from += PAGE_SIZE;
+  }
+
+  return rows;
+}
+
 export async function loadWorkspaceBundle(workspaceId: string): Promise<SyncableDBState | null> {
   const supabase = getSupabaseClient();
   if (!supabase) return null;
 
-  const [wsRes, compRes, staffRes, mstRes, vchRes, bmRes, tkRes, slRes, leRes, opRes] =
+  const [wsRes, compRows, staffRows, mstRows, vchRows, bmRows, tkRows, slRows, leRows, opRows] =
     await Promise.all([
       supabase.from("workspaces").select("*").eq("id", workspaceId).maybeSingle(),
-      supabase.from("companies").select("*").eq("workspace_id", workspaceId).order("created_at"),
-      supabase.from("staff_members").select("*").eq("workspace_id", workspaceId),
-      supabase.from("masters").select("*").eq("workspace_id", workspaceId),
-      supabase.from("vouchers").select("*").eq("workspace_id", workspaceId),
-      supabase.from("beams").select("*").eq("workspace_id", workspaceId),
-      supabase.from("takas").select("*").eq("workspace_id", workspaceId),
-      supabase.from("stock_ledger").select("*").eq("workspace_id", workspaceId),
-      supabase.from("ledger_entries").select("*").eq("workspace_id", workspaceId),
-      supabase.from("operations").select("*").eq("workspace_id", workspaceId),
+      fetchAllTableRows(supabase, "companies", workspaceId, "created_at"),
+      fetchAllTableRows(supabase, "staff_members", workspaceId, "uid"),
+      fetchAllTableRows(supabase, "masters", workspaceId, "id"),
+      fetchAllTableRows(supabase, "vouchers", workspaceId, "id"),
+      fetchAllTableRows(supabase, "beams", workspaceId, "id"),
+      fetchAllTableRows(supabase, "takas", workspaceId, "id"),
+      fetchAllTableRows(supabase, "stock_ledger", workspaceId, "id"),
+      fetchAllTableRows(supabase, "ledger_entries", workspaceId, "id"),
+      fetchAllTableRows(supabase, "operations", workspaceId, "id"),
     ]);
 
-  const firstErr =
-    wsRes.error ||
-    compRes.error ||
-    staffRes.error ||
-    mstRes.error ||
-    vchRes.error ||
-    bmRes.error ||
-    tkRes.error ||
-    slRes.error ||
-    leRes.error ||
-    opRes.error;
-  if (firstErr) throw new Error(firstErr.message);
+  if (wsRes.error) throw new Error(formatSupabaseError("workspaces", wsRes.error));
   if (!wsRes.data) return null;
 
   const { workspace, activeCompanyId } = mapWorkspaceRow(wsRes.data as Record<string, unknown>);
-  const companies = (compRes.data ?? []).map((r) => mapCompanyRow(r as Record<string, unknown>));
+  const companies = compRows.map((r) => mapCompanyRow(r));
   const resolvedCompanies =
     companies.length > 0
       ? companies
@@ -956,14 +1166,14 @@ export async function loadWorkspaceBundle(workspaceId: string): Promise<Syncable
     workspace,
     companies: resolvedCompanies,
     activeCompanyId: validActiveCompanyId,
-    staff: (staffRes.data ?? []).map((r) => mapStaffRow(r as Record<string, unknown>)),
-    masters: (mstRes.data ?? []).map((r) => mapMasterRow(r as Record<string, unknown>)),
-    vouchers: (vchRes.data ?? []).map((r) => mapVoucherRow(r as Record<string, unknown>)),
-    beams: (bmRes.data ?? []).map((r) => mapBeamRow(r as Record<string, unknown>)),
-    takas: (tkRes.data ?? []).map((r) => mapTakaRow(r as Record<string, unknown>)),
-    stockLedger: (slRes.data ?? []).map((r) => mapStockLedgerRow(r as Record<string, unknown>)),
-    ledgerEntries: (leRes.data ?? []).map((r) => mapLedgerEntryRow(r as Record<string, unknown>)),
-    operations: (opRes.data ?? []).map((r) => mapOperationRow(r as Record<string, unknown>)),
+    staff: staffRows.map((r) => mapStaffRow(r)),
+    masters: mstRows.map((r) => mapMasterRow(r)),
+    vouchers: vchRows.map((r) => mapVoucherRow(r)),
+    beams: bmRows.map((r) => mapBeamRow(r)),
+    takas: tkRows.map((r) => mapTakaRow(r)),
+    stockLedger: slRows.map((r) => mapStockLedgerRow(r)),
+    ledgerEntries: leRows.map((r) => mapLedgerEntryRow(r)),
+    operations: opRows.map((r) => mapOperationRow(r)),
   };
 }
 
@@ -1051,130 +1261,160 @@ function diffByKey<T>(
   return { upserts, deletedIds };
 }
 
+export function collectStateDiffOps(
+  prev: SyncableDBState,
+  next: SyncableDBState,
+  workspaceId: string,
+): PendingSyncOps {
+  const ops = createEmptyPendingSyncOps(workspaceId);
+  ops.workspaceDirty =
+    prev.workspace !== next.workspace || prev.activeCompanyId !== next.activeCompanyId;
+
+  const companiesDiff = diffByKey(prev.companies, next.companies, (c) => c.id);
+  ops.upserts.companies = companiesDiff.upserts.map((c) => c.id);
+  ops.deletes.companies = companiesDiff.deletedIds;
+
+  const staffDiff = diffByKey(prev.staff, next.staff, (s) => s.uid);
+  ops.upserts.staff_members = staffDiff.upserts.map((s) => s.uid);
+  ops.deletes.staff_members = staffDiff.deletedIds;
+
+  const mastersDiff = diffByKey(prev.masters, next.masters, (m) => m.id);
+  ops.upserts.masters = mastersDiff.upserts.map((m) => m.id);
+  ops.deletes.masters = mastersDiff.deletedIds;
+
+  const vouchersDiff = diffByKey(prev.vouchers, next.vouchers, (v) => v.id);
+  ops.upserts.vouchers = vouchersDiff.upserts.map((v) => v.id);
+  ops.deletes.vouchers = vouchersDiff.deletedIds;
+
+  const beamsDiff = diffByKey(prev.beams, next.beams, (b) => b.id);
+  ops.upserts.beams = beamsDiff.upserts.map((b) => b.id);
+  ops.deletes.beams = beamsDiff.deletedIds;
+
+  const takasDiff = diffByKey(prev.takas, next.takas, (t) => t.id);
+  ops.upserts.takas = takasDiff.upserts.map((t) => t.id);
+  ops.deletes.takas = takasDiff.deletedIds;
+
+  const stockDiff = diffByKey(prev.stockLedger, next.stockLedger, (sl) => sl.id);
+  ops.upserts.stock_ledger = stockDiff.upserts.map((sl) => sl.id);
+  ops.deletes.stock_ledger = stockDiff.deletedIds;
+
+  const ledgerDiff = diffByKey(prev.ledgerEntries, next.ledgerEntries, (le) => le.id);
+  ops.upserts.ledger_entries = ledgerDiff.upserts.map((le) => le.id);
+  ops.deletes.ledger_entries = ledgerDiff.deletedIds;
+
+  const opsDiff = diffByKey(prev.operations, next.operations, (o) => o.id);
+  ops.upserts.operations = opsDiff.upserts.map((o) => o.id);
+  ops.deletes.operations = opsDiff.deletedIds;
+
+  return ops;
+}
+
+export async function flushPendingOpsToSupabase(
+  state: SyncableDBState,
+  ops: PendingSyncOps,
+  workspaceId: string,
+  ownerId: string,
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error("Supabase is not configured.");
+
+  if (ops.workspaceDirty) {
+    await upsertChunks(supabase, "workspaces", [
+      workspaceToRow(state.workspace, workspaceId, ownerId, state.activeCompanyId),
+    ]);
+  }
+
+  const syncTable = async <T>(
+    table: SyncTableName,
+    list: T[],
+    getKey: (item: T) => string,
+    toRow: (item: T) => Record<string, unknown>,
+    idColumn = "id",
+    onConflict = "id",
+  ) => {
+    const upIds = new Set(ops.upserts[table]);
+    const delIds = ops.deletes[table];
+    if (upIds.size > 0) {
+      const rows = list.filter((item) => upIds.has(getKey(item))).map(toRow);
+      if (rows.length > 0) {
+        await upsertChunks(supabase, table, rows, onConflict);
+      }
+    }
+    if (delIds.length > 0) {
+      await deleteByIds(supabase, table, delIds, idColumn, workspaceId);
+    }
+  };
+
+  await syncTable(
+    "companies",
+    state.companies,
+    (c) => c.id,
+    (c) => companyToRow(c, workspaceId, ownerId),
+  );
+  await syncTable(
+    "staff_members",
+    state.staff,
+    (s) => s.uid,
+    (s) => staffToRow(s, workspaceId),
+    "uid",
+    "workspace_id,uid",
+  );
+  await syncTable(
+    "masters",
+    state.masters,
+    (m) => m.id,
+    (m) => masterToRow(m, workspaceId, ownerId),
+  );
+  await syncTable(
+    "vouchers",
+    state.vouchers,
+    (v) => v.id,
+    (v) => voucherToRow(v, workspaceId, ownerId),
+  );
+  await syncTable(
+    "beams",
+    state.beams,
+    (b) => b.id,
+    (b) => beamToRow(b, workspaceId, ownerId),
+  );
+  await syncTable(
+    "takas",
+    state.takas,
+    (t) => t.id,
+    (t) => takaToRow(t, workspaceId, ownerId),
+  );
+  await syncTable(
+    "stock_ledger",
+    state.stockLedger,
+    (sl) => sl.id,
+    (sl) => stockLedgerToRow(sl, workspaceId, ownerId),
+  );
+  await syncTable(
+    "ledger_entries",
+    state.ledgerEntries,
+    (le) => le.id,
+    (le) => ledgerEntryToRow(le, workspaceId, ownerId),
+  );
+  await syncTable(
+    "operations",
+    state.operations,
+    (o) => o.id,
+    (o) => operationToRow(o, workspaceId, ownerId),
+  );
+}
+
 export async function syncStateDiffToSupabase(
   prev: SyncableDBState,
   next: SyncableDBState,
   workspaceId: string,
   ownerId: string,
 ): Promise<void> {
-  const supabase = getSupabaseClient();
-  if (!supabase) return;
-
-  if (prev.workspace !== next.workspace || prev.activeCompanyId !== next.activeCompanyId) {
-    await upsertChunks(supabase, "workspaces", [
-      workspaceToRow(next.workspace, workspaceId, ownerId, next.activeCompanyId),
-    ]);
-  }
-
-  const companiesDiff = diffByKey(prev.companies, next.companies, (c) => c.id);
-  if (companiesDiff.upserts.length > 0) {
-    await upsertChunks(
-      supabase,
-      "companies",
-      companiesDiff.upserts.map((c) => companyToRow(c, workspaceId, ownerId)),
-    );
-  }
-  if (companiesDiff.deletedIds.length > 0) {
-    await deleteByIds(supabase, "companies", companiesDiff.deletedIds, "id", workspaceId);
-  }
-
-  const staffDiff = diffByKey(prev.staff, next.staff, (s) => s.uid);
-  if (staffDiff.upserts.length > 0) {
-    await upsertChunks(
-      supabase,
-      "staff_members",
-      staffDiff.upserts.map((s) => staffToRow(s, workspaceId)),
-      "workspace_id,uid",
-    );
-  }
-  if (staffDiff.deletedIds.length > 0) {
-    await deleteByIds(supabase, "staff_members", staffDiff.deletedIds, "uid", workspaceId);
-  }
-
-  const mastersDiff = diffByKey(prev.masters, next.masters, (m) => m.id);
-  if (mastersDiff.upserts.length > 0) {
-    await upsertChunks(
-      supabase,
-      "masters",
-      mastersDiff.upserts.map((m) => masterToRow(m, workspaceId, ownerId)),
-    );
-  }
-  if (mastersDiff.deletedIds.length > 0) {
-    await deleteByIds(supabase, "masters", mastersDiff.deletedIds, "id", workspaceId);
-  }
-
-  const vouchersDiff = diffByKey(prev.vouchers, next.vouchers, (v) => v.id);
-  if (vouchersDiff.upserts.length > 0) {
-    await upsertChunks(
-      supabase,
-      "vouchers",
-      vouchersDiff.upserts.map((v) => voucherToRow(v, workspaceId, ownerId)),
-    );
-  }
-  if (vouchersDiff.deletedIds.length > 0) {
-    await deleteByIds(supabase, "vouchers", vouchersDiff.deletedIds, "id", workspaceId);
-  }
-
-  const beamsDiff = diffByKey(prev.beams, next.beams, (b) => b.id);
-  if (beamsDiff.upserts.length > 0) {
-    await upsertChunks(
-      supabase,
-      "beams",
-      beamsDiff.upserts.map((b) => beamToRow(b, workspaceId, ownerId)),
-    );
-  }
-  if (beamsDiff.deletedIds.length > 0) {
-    await deleteByIds(supabase, "beams", beamsDiff.deletedIds, "id", workspaceId);
-  }
-
-  const takasDiff = diffByKey(prev.takas, next.takas, (t) => t.id);
-  if (takasDiff.upserts.length > 0) {
-    await upsertChunks(
-      supabase,
-      "takas",
-      takasDiff.upserts.map((t) => takaToRow(t, workspaceId, ownerId)),
-    );
-  }
-  if (takasDiff.deletedIds.length > 0) {
-    await deleteByIds(supabase, "takas", takasDiff.deletedIds, "id", workspaceId);
-  }
-
-  const stockDiff = diffByKey(prev.stockLedger, next.stockLedger, (sl) => sl.id);
-  if (stockDiff.upserts.length > 0) {
-    await upsertChunks(
-      supabase,
-      "stock_ledger",
-      stockDiff.upserts.map((sl) => stockLedgerToRow(sl, workspaceId, ownerId)),
-    );
-  }
-  if (stockDiff.deletedIds.length > 0) {
-    await deleteByIds(supabase, "stock_ledger", stockDiff.deletedIds, "id", workspaceId);
-  }
-
-  const ledgerDiff = diffByKey(prev.ledgerEntries, next.ledgerEntries, (le) => le.id);
-  if (ledgerDiff.upserts.length > 0) {
-    await upsertChunks(
-      supabase,
-      "ledger_entries",
-      ledgerDiff.upserts.map((le) => ledgerEntryToRow(le, workspaceId, ownerId)),
-    );
-  }
-  if (ledgerDiff.deletedIds.length > 0) {
-    await deleteByIds(supabase, "ledger_entries", ledgerDiff.deletedIds, "id", workspaceId);
-  }
-
-  const opsDiff = diffByKey(prev.operations, next.operations, (o) => o.id);
-  if (opsDiff.upserts.length > 0) {
-    await upsertChunks(
-      supabase,
-      "operations",
-      opsDiff.upserts.map((o) => operationToRow(o, workspaceId, ownerId)),
-    );
-  }
-  if (opsDiff.deletedIds.length > 0) {
-    await deleteByIds(supabase, "operations", opsDiff.deletedIds, "id", workspaceId);
-  }
+  const ops = collectStateDiffOps(prev, next, workspaceId);
+  if (countPendingSyncOps(ops) === 0) return;
+  await flushPendingOpsToSupabase(next, ops, workspaceId, ownerId);
 }
+
+let realtimeChannelSeq = 0;
 
 export function subscribeWorkspaceRealtime(
   workspaceId: string,
@@ -1184,7 +1424,8 @@ export function subscribeWorkspaceRealtime(
   const supabase = getSupabaseClient();
   if (!supabase) return null;
 
-  let channel = supabase.channel(`loomledger_ws_${workspaceId}`);
+  realtimeChannelSeq += 1;
+  let channel = supabase.channel(`loomledger_ws_${workspaceId}_${realtimeChannelSeq}`);
   for (const table of SUPABASE_TABLE_NAMES) {
     const filter =
       table === "workspaces" ? `id=eq.${workspaceId}` : `workspace_id=eq.${workspaceId}`;
@@ -1246,20 +1487,7 @@ export async function runSupabaseDiagnostics(
     };
   }
 
-  const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
-  const user = sessionData?.session?.user ?? null;
-  if (sessionErr) {
-    return {
-      configured: true,
-      projectHost,
-      signedIn: false,
-      userEmail: null,
-      userId: null,
-      workspaceFound: false,
-      tables: [],
-      summaryError: `Auth error: ${sessionErr.message}`,
-    };
-  }
+  const targetWorkspaceId = workspaceId || DIRECT_WORKSPACE_ID;
 
   const REQUIRED_COLS: Record<(typeof SUPABASE_TABLE_NAMES)[number], string> = {
     workspaces: "id,owner_id,active_company_id,app_preferences",
@@ -1280,12 +1508,10 @@ export async function runSupabaseDiagnostics(
         let query = supabase
           .from(table)
           .select(REQUIRED_COLS[table], { count: "exact", head: true });
-        if (workspaceId && user) {
-          query =
-            table === "workspaces"
-              ? query.eq("id", workspaceId)
-              : query.eq("workspace_id", workspaceId);
-        }
+        query =
+          table === "workspaces"
+            ? query.eq("id", targetWorkspaceId)
+            : query.eq("workspace_id", targetWorkspaceId);
         const { count, error } = await query;
         if (error) {
           return {
@@ -1313,19 +1539,34 @@ export async function runSupabaseDiagnostics(
 
   const failed = checks.filter((c) => !c.ok);
   const wsCheck = checks.find((c) => c.table === "workspaces");
-  const summaryError = !user
-    ? "Not signed in — Supabase RLS requires signing in with your email and password before data can load or save."
-    : failed.length > 0
-      ? failed[0]?.error || "One or more tables failed."
-      : null;
+  const workspaceFound = Boolean(wsCheck?.ok && (wsCheck.count ?? 0) > 0);
+  let summaryError: string | null = null;
+  if (failed.length > 0) {
+    summaryError = failed[0]?.error || "One or more tables failed.";
+  } else if (!workspaceFound) {
+    // Non-destructive check: confirm direct insert permission isn't blocked by RLS
+    const { error: probeErr } = await supabase.from("workspaces").upsert(
+      {
+        id: targetWorkspaceId,
+        owner_id: DIRECT_OWNER_ID,
+        company_name: "LoomLedger Textile Mills",
+      },
+      { onConflict: "id" },
+    );
+    if (probeErr) {
+      summaryError = isRlsBlockedError(probeErr)
+        ? "Supabase RLS is blocking direct access (42501). Run the 1-time Direct Access SQL in Supabase SQL Editor — no sign-in needed."
+        : formatSupabaseError("workspaces", probeErr);
+    }
+  }
 
   return {
     configured: true,
     projectHost,
-    signedIn: Boolean(user),
-    userEmail: user?.email ?? null,
-    userId: user?.id ?? null,
-    workspaceFound: Boolean(wsCheck?.ok && (wsCheck.count ?? 0) > 0),
+    signedIn: false,
+    userEmail: null,
+    userId: DIRECT_OWNER_ID,
+    workspaceFound: workspaceFound || !summaryError,
     tables: checks,
     summaryError,
   };
