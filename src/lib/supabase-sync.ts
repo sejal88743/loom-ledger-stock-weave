@@ -135,20 +135,40 @@ function isSafePublishableKey(value: string): boolean {
   );
 }
 
+function isLovableCloudUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).host.toLowerCase();
+    return host.endsWith(".lovable.cloud") || host === "lovable.cloud";
+  } catch {
+    return false;
+  }
+}
+
 function getEffectiveSupabaseConfig(): { url: string; key: string } {
-  const url = (runtimeSupabaseUrl || BUILD_SUPABASE_URL || DEFAULT_PUBLIC_SUPABASE_URL).trim();
-  const key = (
-    runtimeSupabasePublishableKey ||
-    BUILD_SUPABASE_PUBLISHABLE_KEY ||
-    DEFAULT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-  ).trim();
-  return { url, key };
+  if (
+    runtimeSupabaseUrl &&
+    !isLovableCloudUrl(runtimeSupabaseUrl) &&
+    isSafePublishableKey(runtimeSupabasePublishableKey)
+  ) {
+    return { url: runtimeSupabaseUrl.trim(), key: runtimeSupabasePublishableKey.trim() };
+  }
+  if (
+    BUILD_SUPABASE_URL &&
+    !isLovableCloudUrl(BUILD_SUPABASE_URL) &&
+    isSafePublishableKey(BUILD_SUPABASE_PUBLISHABLE_KEY)
+  ) {
+    return { url: BUILD_SUPABASE_URL.trim(), key: BUILD_SUPABASE_PUBLISHABLE_KEY.trim() };
+  }
+  return {
+    url: DEFAULT_PUBLIC_SUPABASE_URL.trim(),
+    key: DEFAULT_PUBLIC_SUPABASE_PUBLISHABLE_KEY.trim(),
+  };
 }
 
 export function setSupabaseRuntimeConfig(url: string, publishableKey: string): boolean {
   const cleanUrl = url.trim().replace(/\/+$/, "");
   const cleanKey = publishableKey.trim();
-  if (!cleanUrl || !isSafePublishableKey(cleanKey)) return false;
+  if (!cleanUrl || isLovableCloudUrl(cleanUrl) || !isSafePublishableKey(cleanKey)) return false;
   if (runtimeSupabaseUrl !== cleanUrl || runtimeSupabasePublishableKey !== cleanKey) {
     runtimeSupabaseUrl = cleanUrl;
     runtimeSupabasePublishableKey = cleanKey;
