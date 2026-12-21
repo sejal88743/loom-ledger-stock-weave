@@ -1488,6 +1488,52 @@ export function subscribeWorkspaceRealtime(
   return channel;
 }
 
+export function subscribeWorkspaceBroadcast(
+  workspaceId: string,
+  clientId: string,
+  onSignal: () => void,
+): RealtimeChannel | null {
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+
+  const channel = supabase.channel(`loomledger_live_${workspaceId}`, {
+    config: {
+      broadcast: { self: false },
+    },
+  });
+
+  channel
+    .on("broadcast", { event: "data_sync" }, (msg) => {
+      const rawPayload = msg?.["payload"];
+      const senderId =
+        rawPayload && typeof rawPayload === "object"
+          ? (rawPayload as Record<string, unknown>)["senderId"]
+          : null;
+      if (senderId === clientId) return;
+      onSignal();
+    })
+    .subscribe();
+
+  return channel;
+}
+
+export function sendWorkspaceBroadcast(channel: RealtimeChannel | null, clientId: string): void {
+  if (!channel) return;
+  try {
+    void channel
+      .send({
+        type: "broadcast",
+        event: "data_sync",
+        payload: { senderId: clientId, at: Date.now() },
+      })
+      .catch(() => {
+        // Fallback postgres_changes and polling still deliver updates
+      });
+  } catch {
+    // Ignore send errors on closed/reconnecting channels
+  }
+}
+
 export async function runSupabaseDiagnostics(
   workspaceId?: string | null,
 ): Promise<SupabaseDiagnosticsResult> {

@@ -12,17 +12,26 @@ import {
   DEFAULT_APP_PREFERENCES,
   DEFAULT_INTEREST_RATE_MONTHLY_PCT,
   filterItemsForVoucherType,
+  computeBeamProductionStats,
+  findActiveBeamForMachine,
   findPartyByGSTIN,
   formatWhatsAppPhone,
   isHsn5407,
   mergeAppPreferences,
   normalizeGSTIN,
+  normalizeMachineKey,
   resolvePartyWhatsAppNumber,
   resolveVoucherDueDate,
   validateGSTIN,
 } from "@/lib/erp-math";
 import { buildChallanPdfFile } from "@/lib/pdf-utils";
-import type { MasterRecord, StockLedgerEntry, VoucherRecord } from "@/types/erp";
+import type {
+  BeamRecord,
+  MasterRecord,
+  StockLedgerEntry,
+  TakaRecord,
+  VoucherRecord,
+} from "@/types/erp";
 
 describe("Textile ERP Math & Double-Entry Accounting Invariants", () => {
   it("computes Taka Average Wet correctly via (weight / meter) * 1000", () => {
@@ -638,5 +647,147 @@ describe("Textile ERP Math & Double-Entry Accounting Invariants", () => {
         Math.abs(rows.reduce((s, r) => s + r.debit, 0) - rows.reduce((s, r) => s + r.credit, 0)),
       ).toBeLessThan(0.01);
     }
+  });
+
+  it("matches beams strictly machine-wise and aggregates produced takas per beam", () => {
+    expect(normalizeMachineKey("LM-01")).toBe("1");
+    expect(normalizeMachineKey("01")).toBe("1");
+    expect(normalizeMachineKey("Loom 12")).toBe("12");
+    expect(normalizeMachineKey("A")).toBe("a");
+    expect(normalizeMachineKey("")).toBe("");
+
+    const beams: BeamRecord[] = [
+      {
+        id: "bm_old_1",
+        workspaceId: "ws_1",
+        ownerId: "u_1",
+        beamNumber: "BM-OLD",
+        beamDate: "2026-01-01",
+        status: "Completed",
+        initialMeter: 2000,
+        currentMeter: 0,
+        netWeight: 200,
+        machineNumber: "LM-01",
+        details: {},
+      },
+      {
+        id: "bm_1",
+        workspaceId: "ws_1",
+        ownerId: "u_1",
+        beamNumber: "BM-101",
+        beamDate: "2026-02-01",
+        status: "Running",
+        initialMeter: 3000,
+        currentMeter: 2760,
+        netWeight: 320,
+        machineNumber: "LM-01",
+        details: {},
+        updatedAt: "2026-02-10T10:00:00Z",
+      },
+      {
+        id: "bm_2_ready",
+        workspaceId: "ws_1",
+        ownerId: "u_1",
+        beamNumber: "BM-202-READY",
+        beamDate: "2026-02-01",
+        status: "Ready",
+        initialMeter: 3000,
+        currentMeter: 3000,
+        netWeight: 320,
+        machineNumber: "2",
+        details: {},
+      },
+      {
+        id: "bm_2_run",
+        workspaceId: "ws_1",
+        ownerId: "u_1",
+        beamNumber: "BM-202-RUN",
+        beamDate: "2026-02-02",
+        status: "Running",
+        initialMeter: 2500,
+        currentMeter: 2200,
+        netWeight: 280,
+        machineNumber: "02",
+        details: {},
+      },
+    ];
+
+    expect(findActiveBeamForMachine(beams, "1")?.beamNumber).toBe("BM-101");
+    expect(findActiveBeamForMachine(beams, "LM-01")?.beamNumber).toBe("BM-101");
+    expect(findActiveBeamForMachine(beams, "2")?.beamNumber).toBe("BM-202-RUN");
+    // Unloaded machine must NOT fall back to another machine's beam
+    expect(findActiveBeamForMachine(beams, "3")).toBeUndefined();
+
+    const takas: TakaRecord[] = [
+      {
+        id: "t1",
+        workspaceId: "ws_1",
+        ownerId: "u_1",
+        takaNumber: "TK-1",
+        takaDate: "2026-02-05",
+        status: "In Stock",
+        meter: 120,
+        netWeight: 12.5,
+        averageWet: 104.17,
+        machineNumber: "1",
+        beamNumber: "BM-101",
+        details: {},
+      },
+      {
+        id: "t2",
+        workspaceId: "ws_1",
+        ownerId: "u_1",
+        takaNumber: "TK-2",
+        takaDate: "2026-02-05",
+        status: "Delivered",
+        meter: 120,
+        netWeight: 12.0,
+        averageWet: 100,
+        machineNumber: "1",
+        beamNumber: "bm-101",
+        details: {},
+      },
+      {
+        id: "t3",
+        workspaceId: "ws_1",
+        ownerId: "u_1",
+        takaNumber: "TK-3",
+        takaDate: "2026-02-05",
+        status: "In Stock",
+        meter: 150,
+        netWeight: 15.0,
+        averageWet: 100,
+        machineNumber: "2",
+        beamNumber: "BM-202-RUN",
+        details: {},
+      },
+      {
+        id: "t4",
+        workspaceId: "ws_1",
+        ownerId: "u_1",
+        takaNumber: "TK-4",
+        takaDate: "2026-02-05",
+        status: "Cancelled",
+        meter: 100,
+        netWeight: 10,
+        averageWet: 100,
+        machineNumber: "2",
+        beamNumber: "BM-202-RUN",
+        details: {},
+      },
+    ];
+
+    const stats = computeBeamProductionStats(beams, takas);
+    expect(stats.get("bm_1")).toEqual({ takaCount: 2, producedMeter: 240, producedWeight: 24.5 });
+    expect(stats.get("bm_2_run")).toEqual({
+      takaCount: 1,
+      producedMeter: 150,
+      producedWeight: 15,
+    });
+    expect(stats.get("bm_2_ready")).toEqual({
+      takaCount: 0,
+      producedMeter: 0,
+      producedWeight: 0,
+    });
   });
 });

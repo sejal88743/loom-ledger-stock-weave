@@ -225,6 +225,108 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
     [itemStockMap, masters, stockLedger],
   );
 
+  // Item-wise Scan Taka total meters merged into Grey Stock & Use section
+  const greyStockWithScanTakas = useMemo(() => {
+    const scanByItemId = new Map<string, { name: string; count: number; meters: number }>();
+    const scanByName = new Map<string, { name: string; count: number; meters: number }>();
+    let totalScanMeters = 0;
+    let totalScanCount = 0;
+
+    for (const t of takas) {
+      if (t.status === "Cancelled") continue;
+      if (String(t.details?.["source"] || "") !== "scan") continue;
+      const mtr = Number(t.meter || 0);
+      totalScanMeters = round2(totalScanMeters + mtr);
+      totalScanCount += 1;
+
+      const itemId = String(t.details?.["itemId"] || "").trim();
+      const itemName =
+        String(t.details?.["itemName"] || t.quality || "General").trim() || "General";
+      if (itemId) {
+        const prev = scanByItemId.get(itemId) ?? { name: itemName, count: 0, meters: 0 };
+        prev.count += 1;
+        prev.meters = round2(prev.meters + mtr);
+        scanByItemId.set(itemId, prev);
+      } else {
+        const key = itemName.toLowerCase();
+        const prev = scanByName.get(key) ?? { name: itemName, count: 0, meters: 0 };
+        prev.count += 1;
+        prev.meters = round2(prev.meters + mtr);
+        scanByName.set(key, prev);
+      }
+    }
+
+    const matchedIds = new Set<string>();
+    const matchedNames = new Set<string>();
+    const rows = itemWiseStock.greyItems.map((row) => {
+      const byId = scanByItemId.get(row.key);
+      const nameKey = row.itemName.trim().toLowerCase();
+      const byName = scanByName.get(nameKey);
+      if (byId) matchedIds.add(row.key);
+      if (byName) matchedNames.add(nameKey);
+      return {
+        ...row,
+        scanMeters: round2((byId?.meters ?? 0) + (byName?.meters ?? 0)),
+        scanCount: (byId?.count ?? 0) + (byName?.count ?? 0),
+      };
+    });
+
+    // Also include scanned Taka items whose item isn't in greyItems yet so nothing is hidden
+    for (const [itemId, stat] of scanByItemId.entries()) {
+      if (matchedIds.has(itemId)) continue;
+      const masterItem = masters.find((m) => m.id === itemId);
+      rows.push({
+        key: `scan_id_${itemId}`,
+        itemCode: masterItem?.code || "",
+        itemName: masterItem?.name || stat.name,
+        category: String(masterItem?.details?.["category"] || "Grey Fabric Stock"),
+        unit: formatUnitLabel(masterItem?.details?.["unit"] || "mtr"),
+        opening: 0,
+        received: 0,
+        used: 0,
+        available: round2(itemStockMap.get(itemId) ?? 0),
+        usedRefs: [],
+        scanMeters: stat.meters,
+        scanCount: stat.count,
+      });
+    }
+    for (const [nameKey, stat] of scanByName.entries()) {
+      if (matchedNames.has(nameKey)) continue;
+      rows.push({
+        key: `scan_name_${nameKey}`,
+        itemCode: "",
+        itemName: stat.name,
+        category: "Scan Taka",
+        unit: "mtr",
+        opening: 0,
+        received: 0,
+        used: 0,
+        available: 0,
+        usedRefs: [],
+        scanMeters: stat.meters,
+        scanCount: stat.count,
+      });
+    }
+
+    rows.sort((a, b) => {
+      if (b.scanMeters !== a.scanMeters) return b.scanMeters - a.scanMeters;
+      return a.itemName.localeCompare(b.itemName);
+    });
+
+    const totalIn = round2(rows.reduce((s, r) => s + r.opening + r.received, 0));
+    const totalUsed = round2(rows.reduce((s, r) => s + r.used, 0));
+    const totalBal = round2(rows.reduce((s, r) => s + r.available, 0));
+
+    return {
+      rows,
+      totalScanMeters,
+      totalScanCount,
+      totalIn,
+      totalUsed,
+      totalBal,
+    };
+  }, [itemStockMap, itemWiseStock.greyItems, masters, takas]);
+
   // Inventory Metrics
   const inventory = useMemo(() => {
     const items = masters.filter((m) => m.masterType === "item");
@@ -752,10 +854,16 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         </section>
 
         <section className="rounded-xl border border-teal-200 dark:border-teal-800/60 bg-gradient-to-br from-teal-50/90 to-emerald-50/60 dark:from-teal-950/35 dark:to-emerald-950/20 p-[10px] flex flex-col gap-[6px] shadow-sm">
-          <div className="flex items-center justify-between border-b border-teal-200/80 dark:border-teal-800/50 pb-[4px]">
-            <h2 className="text-xs font-bold text-teal-900 dark:text-teal-200">
-              Grey Stock &amp; Use
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-1 border-b border-teal-200/80 dark:border-teal-800/50 pb-[4px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h2 className="text-xs font-bold text-teal-900 dark:text-teal-200">
+                Grey Stock &amp; Use
+              </h2>
+              <span className="rounded bg-teal-600/15 px-1.5 py-0.5 text-[10px] font-bold text-teal-800 dark:text-teal-200 tabular-nums">
+                Scan: {formatNumber(greyStockWithScanTakas.totalScanMeters)} mtr (
+                {greyStockWithScanTakas.totalScanCount} tk)
+              </span>
+            </div>
             <Button
               size="sm"
               variant="outline"
@@ -765,39 +873,46 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
               Taka
             </Button>
           </div>
-          <div className="overflow-x-auto max-h-44 overflow-y-auto">
+          <div className="overflow-x-auto max-h-48 overflow-y-auto">
             <table className="w-full text-[10px]">
               <thead>
                 <tr className="border-b text-left text-muted-foreground">
-                  <th className="py-0.5 pr-1 font-medium">Grey / Qual</th>
-                  <th className="py-0.5 px-1 text-right font-medium">In</th>
-                  <th className="py-0.5 px-1 text-right font-medium">Used</th>
-                  <th className="py-0.5 pl-1 text-right font-medium">Bal</th>
+                  <th className="py-0.5 pr-1 font-bold">Grey / Item</th>
+                  <th className="py-0.5 px-1 text-right font-bold">Scan Taka</th>
+                  <th className="py-0.5 px-1 text-right font-bold">In</th>
+                  <th className="py-0.5 px-1 text-right font-bold">Used</th>
+                  <th className="py-0.5 pl-1 text-right font-bold">Bal</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
-                {itemWiseStock.greyItems.length === 0 ? (
+                {greyStockWithScanTakas.rows.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="py-2 text-center text-muted-foreground">
-                      No grey stock yet.
+                    <td colSpan={5} className="py-2 text-center text-muted-foreground">
+                      No grey stock or scanned takas yet.
                     </td>
                   </tr>
                 ) : (
-                  itemWiseStock.greyItems.map((row) => (
+                  greyStockWithScanTakas.rows.map((row) => (
                     <tr key={row.key} className="hover:bg-muted/30">
                       <td className="py-0.5 pr-1">
-                        <div className="font-medium text-foreground leading-tight truncate max-w-[140px]">
+                        <div className="font-bold text-foreground leading-tight truncate max-w-[140px]">
                           {row.itemName}
                         </div>
                         <div className="text-[9px] text-muted-foreground leading-tight truncate max-w-[140px]">
                           {[row.itemCode, row.category].filter(Boolean).join(" · ")}
                         </div>
                       </td>
-                      <td className="py-0.5 px-1 text-right font-mono tabular-nums whitespace-nowrap">
+                      <td className="py-0.5 px-1 text-right tabular-nums text-cyan-700 dark:text-cyan-300 whitespace-nowrap">
+                        <div className="font-bold">{formatNumber(row.scanMeters)} mtr</div>
+                        {row.scanCount > 0 && (
+                          <div className="text-[9px] text-muted-foreground">{row.scanCount} tk</div>
+                        )}
+                      </td>
+                      <td className="py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
                         {formatNumber(round2(row.opening + row.received))}{" "}
                         {formatUnitLabel(row.unit)}
                       </td>
-                      <td className="py-0.5 px-1 text-right font-mono tabular-nums text-amber-600 whitespace-nowrap">
+                      <td className="py-0.5 px-1 text-right tabular-nums text-amber-600 whitespace-nowrap">
                         <div>
                           {formatNumber(row.used)} {formatUnitLabel(row.unit)}
                         </div>
@@ -808,7 +923,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
                         )}
                       </td>
                       <td
-                        className={`py-0.5 pl-1 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                        className={`py-0.5 pl-1 text-right tabular-nums font-bold whitespace-nowrap ${
                           row.available <= 0 ? "text-destructive" : "text-emerald-600"
                         }`}
                       >
@@ -818,6 +933,26 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
                   ))
                 )}
               </tbody>
+              {greyStockWithScanTakas.rows.length > 0 && (
+                <tfoot>
+                  <tr className="border-t-2 font-bold bg-teal-100/60 dark:bg-teal-900/30">
+                    <td className="py-1 pr-1">Total</td>
+                    <td className="py-1 px-1 text-right tabular-nums text-cyan-800 dark:text-cyan-200 whitespace-nowrap">
+                      {formatNumber(greyStockWithScanTakas.totalScanMeters)} mtr (
+                      {greyStockWithScanTakas.totalScanCount})
+                    </td>
+                    <td className="py-1 px-1 text-right tabular-nums whitespace-nowrap">
+                      {formatNumber(greyStockWithScanTakas.totalIn)} mtr
+                    </td>
+                    <td className="py-1 px-1 text-right tabular-nums text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                      {formatNumber(greyStockWithScanTakas.totalUsed)} mtr
+                    </td>
+                    <td className="py-1 pl-1 text-right tabular-nums whitespace-nowrap">
+                      {formatNumber(greyStockWithScanTakas.totalBal)} mtr
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         </section>

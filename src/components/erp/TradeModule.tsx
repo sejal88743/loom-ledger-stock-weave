@@ -194,6 +194,8 @@ export const TradeModule: React.FC<{
   const [quickTakaNo, setQuickTakaNo] = useState("");
   const [quickSrl, setQuickSrl] = useState("1");
   const [quickMeter, setQuickMeter] = useState("");
+  const [takaPickerOpen, setTakaPickerOpen] = useState(true);
+  const quickTakaNoRef = useRef<HTMLInputElement | null>(null);
   const quickMeterRef = useRef<HTMLInputElement | null>(null);
 
   const [saving, setSaving] = useState(false);
@@ -276,6 +278,37 @@ export const TradeModule: React.FC<{
         !addedIds.has(t.id),
     );
   }, [challanEntries, takas]);
+  const addedChallanTakaIds = useMemo(
+    () => new Set(challanEntries.map((e) => e.takaId).filter(Boolean) as string[]),
+    [challanEntries],
+  );
+  const addedChallanTakaNos = useMemo(
+    () =>
+      new Set(challanEntries.map((e) => (e.takaNumber || "").trim().toLowerCase()).filter(Boolean)),
+    [challanEntries],
+  );
+  const selectableTakasForChallan = useMemo(() => {
+    return takas
+      .filter(
+        (t) =>
+          t.status === "In Stock" ||
+          t.status === "Approved" ||
+          t.status === "Produced" ||
+          addedChallanTakaIds.has(t.id),
+      )
+      .sort((a, b) => a.takaNumber.localeCompare(b.takaNumber, undefined, { numeric: true }));
+  }, [addedChallanTakaIds, takas]);
+  const filteredMultiSelectTakas = useMemo(() => {
+    const q = quickTakaNo.trim().toLowerCase();
+    if (!q) return selectableTakasForChallan;
+    return selectableTakasForChallan.filter(
+      (t) =>
+        t.takaNumber.toLowerCase().includes(q) ||
+        (t.quality || "").toLowerCase().includes(q) ||
+        (t.machineNumber || "").toLowerCase().includes(q) ||
+        (t.beamNumber || "").toLowerCase().includes(q),
+    );
+  }, [quickTakaNo, selectableTakasForChallan]);
   const godowns = useMemo(
     () => masters.filter((m) => m.masterType === "godown" && m.active),
     [masters],
@@ -486,12 +519,51 @@ export const TradeModule: React.FC<{
     }
   };
 
-  const handleAddQuickMeter = () => {
+  const autoFillChallanQualityFromTaka = (tk: (typeof takas)[number]) => {
+    if (!challanQuality && tk.quality) {
+      setChallanQuality(tk.quality);
+    }
+    if (!challanItemId && tk.quality) {
+      const tQual = tk.quality.trim().toLowerCase();
+      const matchedItem = challanSelectableItems.find(
+        (m) =>
+          String(m.details["quality"] || "")
+            .trim()
+            .toLowerCase() === tQual || m.name.trim().toLowerCase() === tQual,
+      );
+      if (matchedItem) setChallanItemId(matchedItem.id);
+    }
+  };
+
+  const handleAddQuickMeter = (fromTakaEnter = false) => {
     const raw = quickMeter.trim();
     const takaNoClean = quickTakaNo.trim();
-    const matchedTaka = takaNoClean
+
+    let matchedTaka = takaNoClean
       ? takas.find((t) => t.takaNumber.trim().toLowerCase() === takaNoClean.toLowerCase())
       : undefined;
+
+    // On Enter in Taka No search box, also match unique partial/numeric suffix among available stock
+    if (fromTakaEnter && !matchedTaka && takaNoClean) {
+      const qLower = takaNoClean.toLowerCase();
+      const qDigits = takaNoClean.replace(/\D+/g, "").replace(/^0+/, "");
+      const partialMatches = availableTakasForChallan.filter((t) => {
+        const tn = t.takaNumber.trim().toLowerCase();
+        if (tn.includes(qLower)) return true;
+        if (qDigits) {
+          const tDigits = t.takaNumber.replace(/\D+/g, "").replace(/^0+/, "");
+          if (tDigits && tDigits === qDigits) return true;
+        }
+        return false;
+      });
+      if (partialMatches.length === 1) {
+        matchedTaka = partialMatches[0];
+      } else if (partialMatches.length > 1) {
+        setTakaPickerOpen(true);
+        toast.info(`${partialMatches.length} takas match "${takaNoClean}" — click to select below`);
+        return;
+      }
+    }
 
     if (matchedTaka) {
       if (
@@ -500,22 +572,35 @@ export const TradeModule: React.FC<{
         matchedTaka.status === "Cancelled"
       ) {
         toast.error(`Taka ${matchedTaka.takaNumber} is already ${matchedTaka.status}.`);
+        setQuickTakaNo("");
+        setQuickMeter("");
+        quickTakaNoRef.current?.focus();
         return;
       }
+      const matchedLower = matchedTaka.takaNumber.trim().toLowerCase();
       const alreadyAdded = challanEntries.some(
         (e) =>
           e.takaId === matchedTaka.id ||
-          (e.takaNumber && e.takaNumber.trim().toLowerCase() === takaNoClean.toLowerCase()),
+          (e.takaNumber && e.takaNumber.trim().toLowerCase() === matchedLower),
       );
       if (alreadyAdded) {
         toast.error(`Taka ${matchedTaka.takaNumber} is already in this Challan.`);
+        setQuickTakaNo("");
+        setQuickMeter("");
+        quickTakaNoRef.current?.focus();
         return;
       }
+      autoFillChallanQualityFromTaka(matchedTaka);
     }
 
     const effectiveRaw = raw || (matchedTaka ? String(matchedTaka.meter) : "");
     if (!effectiveRaw) {
-      toast.error("Enter mtr or select a valid Taka No");
+      toast.error(
+        fromTakaEnter
+          ? `No available Taka found for "${takaNoClean}" — enter mtr or click from selection box`
+          : "Enter mtr or select a valid Taka No",
+      );
+      if (fromTakaEnter) quickTakaNoRef.current?.focus();
       return;
     }
 
@@ -556,14 +641,31 @@ export const TradeModule: React.FC<{
     setQuickSrl(String(startSrl + newRows.length));
     setQuickMeter("");
     setQuickTakaNo("");
-    quickMeterRef.current?.focus();
+    if (fromTakaEnter || takaNoClean) {
+      quickTakaNoRef.current?.focus();
+    } else {
+      quickMeterRef.current?.focus();
+    }
   };
 
-  const handleAddTakaToChallan = (takaId: string) => {
+  const handleToggleTakaInChallan = (takaId: string) => {
     const tk = takas.find((t) => t.id === takaId);
     if (!tk) return;
-    if (challanEntries.some((e) => e.takaId === tk.id)) {
-      toast.error(`Taka ${tk.takaNumber} is already added`);
+    const normNo = tk.takaNumber.trim().toLowerCase();
+    const existingIdx = challanEntries.findIndex(
+      (e) => e.takaId === tk.id || (e.takaNumber && e.takaNumber.trim().toLowerCase() === normNo),
+    );
+    if (existingIdx !== -1) {
+      setChallanEntries((prev) => {
+        const next = prev.filter((_, i) => i !== existingIdx);
+        const maxSrl = next.reduce((mx, e) => Math.max(mx, e.srl), 0);
+        setQuickSrl(String(maxSrl + 1));
+        return next;
+      });
+      return;
+    }
+    if (tk.status === "Delivered" || tk.status === "Sold" || tk.status === "Cancelled") {
+      toast.error(`Taka ${tk.takaNumber} is already ${tk.status}.`);
       return;
     }
     const nextSrl =
@@ -580,9 +682,35 @@ export const TradeModule: React.FC<{
       },
     ]);
     setQuickSrl(String(nextSrl + 1));
-    if (!challanQuality && tk.quality) {
-      setChallanQuality(tk.quality);
-    }
+    autoFillChallanQualityFromTaka(tk);
+    quickTakaNoRef.current?.focus();
+  };
+
+  const handleSelectAllFilteredTakas = () => {
+    const toAdd = filteredMultiSelectTakas.filter(
+      (t) =>
+        !addedChallanTakaIds.has(t.id) &&
+        !addedChallanTakaNos.has(t.takaNumber.trim().toLowerCase()) &&
+        t.status !== "Delivered" &&
+        t.status !== "Sold" &&
+        t.status !== "Cancelled",
+    );
+    if (toAdd.length === 0) return;
+    let nextSrl =
+      Number(quickSrl) > 0
+        ? Math.floor(Number(quickSrl))
+        : challanEntries.reduce((mx, e) => Math.max(mx, e.srl), 0) + 1;
+    const newRows: ChallanMeterEntry[] = toAdd.map((tk) => ({
+      srl: nextSrl++,
+      meter: round2(tk.meter),
+      takaId: tk.id,
+      takaNumber: tk.takaNumber,
+    }));
+    setChallanEntries((prev) => [...prev, ...newRows]);
+    setQuickSrl(String(nextSrl));
+    if (toAdd[0]) autoFillChallanQualityFromTaka(toAdd[0]);
+    setQuickTakaNo("");
+    quickTakaNoRef.current?.focus();
   };
 
   const updateChallanEntry = (idx: number, patch: Partial<ChallanMeterEntry>) => {
@@ -1716,23 +1844,27 @@ export const TradeModule: React.FC<{
             </div>
           </div>
 
-          {/* Rapid Taka No & Meter Entry Bar (No Document Scan in Challan) */}
-          <div className="rounded-md border bg-muted/30 p-3 space-y-2">
+          {/* Rapid Taka No Search (Enter = Auto-Add & Refocus Next Taka) + Multi-Select Taka Box */}
+          <div className="rounded-md border bg-muted/30 p-3 space-y-2.5">
             <div className="flex flex-wrap items-end gap-2">
-              <div className="w-32">
-                <Label className="text-[11px]">Taka No (Optional)</Label>
+              <div className="w-40">
+                <Label className="text-[11px] font-semibold">
+                  Taka No (Search + Enter = Auto Add)
+                </Label>
                 <Input
+                  ref={quickTakaNoRef}
                   value={quickTakaNo}
                   onChange={(e) => handleQuickTakaNoChange(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
-                      handleAddQuickMeter();
+                      handleAddQuickMeter(true);
                     }
                   }}
                   list="ll_available_takas_challan"
-                  placeholder="TK-0001"
+                  placeholder="TK-0001 / search..."
                   className="h-8 text-xs font-mono"
+                  autoFocus
                 />
                 <datalist id="ll_available_takas_challan">
                   {availableTakasForChallan.map((t) => (
@@ -1751,10 +1883,8 @@ export const TradeModule: React.FC<{
                   className="h-8 text-xs font-mono text-center"
                 />
               </div>
-              <div className="flex-1 min-w-0 max-w-sm">
-                <Label className="text-[11px]">
-                  mtr * (Press Enter to add — linked Takas auto-mark Delivered in Production)
-                </Label>
+              <div className="flex-1 min-w-[160px] max-w-sm">
+                <Label className="text-[11px]">mtr * (Manual entry or auto-filled from Taka)</Label>
                 <Input
                   ref={quickMeterRef}
                   value={quickMeter}
@@ -1762,37 +1892,32 @@ export const TradeModule: React.FC<{
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
-                      handleAddQuickMeter();
+                      handleAddQuickMeter(false);
                     }
                   }}
                   placeholder="Enter mtr (e.g. 94.25)"
                   className="h-8 text-xs font-mono"
-                  autoFocus
                 />
               </div>
               <Button
                 type="button"
                 size="sm"
                 className="h-8 text-xs gap-1"
-                onClick={handleAddQuickMeter}
+                onClick={() => handleAddQuickMeter(Boolean(quickTakaNo.trim()))}
               >
                 <Plus className="h-3.5 w-3.5" /> Add
               </Button>
-              {availableTakasForChallan.length > 0 && (
-                <select
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value) handleAddTakaToChallan(e.target.value);
-                  }}
-                  className="h-8 rounded border bg-background px-2 text-xs"
+              {selectableTakasForChallan.length > 0 && (
+                <Button
+                  type="button"
+                  variant={takaPickerOpen ? "secondary" : "outline"}
+                  size="sm"
+                  className="h-8 text-xs gap-1"
+                  onClick={() => setTakaPickerOpen((v) => !v)}
                 >
-                  <option value="">+ Pick Taka from Stock</option>
-                  {availableTakasForChallan.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.takaNumber} ({t.meter}m)
-                    </option>
-                  ))}
-                </select>
+                  Select Takas ({challanEntries.filter((e) => e.takaId).length}/
+                  {selectableTakasForChallan.length})
+                </Button>
               )}
               {challanEntries.length > 0 && (
                 <Button
@@ -1804,12 +1929,100 @@ export const TradeModule: React.FC<{
                     setChallanEntries([]);
                     setQuickSrl("1");
                     setQuickTakaNo("");
+                    setQuickMeter("");
+                    quickTakaNoRef.current?.focus();
                   }}
                 >
                   Clear All
                 </Button>
               )}
             </div>
+
+            {selectableTakasForChallan.length > 0 && takaPickerOpen && (
+              <div className="rounded-md border bg-background p-2 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-foreground">
+                    Multiple Taka Selection Box{" "}
+                    <span className="font-normal text-muted-foreground">
+                      (click karke select / unselect karein · {filteredMultiSelectTakas.length}{" "}
+                      shown)
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={handleSelectAllFilteredTakas}
+                      disabled={filteredMultiSelectTakas.every(
+                        (t) =>
+                          addedChallanTakaIds.has(t.id) ||
+                          addedChallanTakaNos.has(t.takaNumber.trim().toLowerCase()),
+                      )}
+                    >
+                      Select All Shown
+                    </Button>
+                    {quickTakaNo.trim() && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 px-2 text-[11px]"
+                        onClick={() => {
+                          setQuickTakaNo("");
+                          quickTakaNoRef.current?.focus();
+                        }}
+                      >
+                        Clear Search
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                {filteredMultiSelectTakas.length === 0 ? (
+                  <div className="py-3 text-center text-[11px] text-muted-foreground">
+                    No matching stock takas for &ldquo;{quickTakaNo}&rdquo;.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-1.5 max-h-44 overflow-y-auto pr-1">
+                    {filteredMultiSelectTakas.map((t) => {
+                      const isSelected =
+                        addedChallanTakaIds.has(t.id) ||
+                        addedChallanTakaNos.has(t.takaNumber.trim().toLowerCase());
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => handleToggleTakaInChallan(t.id)}
+                          className={`flex items-start gap-1.5 rounded border px-2 py-1.5 text-left text-[11px] transition-colors ${
+                            isSelected
+                              ? "border-primary bg-primary/10 text-foreground ring-1 ring-primary/30"
+                              : "border-border bg-card hover:bg-muted/60"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            readOnly
+                            tabIndex={-1}
+                            className="mt-0.5 h-3.5 w-3.5 accent-primary pointer-events-none shrink-0"
+                          />
+                          <span className="min-w-0 flex-1 leading-tight">
+                            <span className="block font-mono font-semibold truncate">
+                              {t.takaNumber}
+                            </span>
+                            <span className="block font-mono text-[10px] text-muted-foreground">
+                              {formatNumber(t.meter)} mtr
+                              {t.machineNumber ? ` · M${t.machineNumber}` : ""}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 6-Column Srl | Meters Grid (Exact PDF-style layout with inline edit + optional Taka tag) */}
@@ -3239,7 +3452,20 @@ export const TradeModule: React.FC<{
                                 title="Download Challan PDF"
                                 onClick={() => {
                                   const partyRec = parties.find((p) => p.id === v.partyId);
-                                  const pdf = buildChallanPdfFile(v, workspace, appPrefs, partyRec);
+                                  const resolvedEntries = extractChallanEntries(v).map((e) => {
+                                    if ((e.takaNumber || "").trim() || !e.takaId) return e;
+                                    const linked = takas.find((t) => t.id === e.takaId);
+                                    return linked ? { ...e, takaNumber: linked.takaNumber } : e;
+                                  });
+                                  const pdf = buildChallanPdfFile(
+                                    {
+                                      ...v,
+                                      details: { ...v.details, challanEntries: resolvedEntries },
+                                    },
+                                    workspace,
+                                    appPrefs,
+                                    partyRec,
+                                  );
                                   downloadPdfFile(pdf);
                                   toast.success(`Downloaded ${pdf.name}`);
                                 }}
@@ -3256,7 +3482,20 @@ export const TradeModule: React.FC<{
                                 })`}
                                 onClick={() => {
                                   const partyRec = parties.find((p) => p.id === v.partyId);
-                                  const pdf = buildChallanPdfFile(v, workspace, appPrefs, partyRec);
+                                  const resolvedEntries = extractChallanEntries(v).map((e) => {
+                                    if ((e.takaNumber || "").trim() || !e.takaId) return e;
+                                    const linked = takas.find((t) => t.id === e.takaId);
+                                    return linked ? { ...e, takaNumber: linked.takaNumber } : e;
+                                  });
+                                  const pdf = buildChallanPdfFile(
+                                    {
+                                      ...v,
+                                      details: { ...v.details, challanEntries: resolvedEntries },
+                                    },
+                                    workspace,
+                                    appPrefs,
+                                    partyRec,
+                                  );
                                   const wa = resolvePartyWhatsAppNumber(
                                     masters,
                                     v.partyId,
@@ -3533,7 +3772,15 @@ export const TradeModule: React.FC<{
           {printVoucher &&
             printVoucher.voucherType === "challan" &&
             (() => {
-              const entries = extractChallanEntries(printVoucher);
+              const entries = extractChallanEntries(printVoucher).map((e) => {
+                if ((e.takaNumber || "").trim() || !e.takaId) return e;
+                const linked = takas.find((t) => t.id === e.takaId);
+                return linked ? { ...e, takaNumber: linked.takaNumber } : e;
+              });
+              const hasAnyTakaNo = entries.some((e) => Boolean((e.takaNumber || "").trim()));
+              const allHaveTakaNo =
+                entries.length > 0 && entries.every((e) => Boolean((e.takaNumber || "").trim()));
+              const idColHeader = allHaveTakaNo ? "Taka No" : hasAnyTakaNo ? "Tk/Srl" : "Srl";
               const { colCount, rowsPerCol, cols } = buildChallanColumns(entries);
               const totalTaka = Number(printVoucher.details["totalTaka"] ?? entries.length);
               const totalMtrs = Number(
@@ -3710,10 +3957,10 @@ export const TradeModule: React.FC<{
                         {Array.from({ length: colCount }).map((_, cIdx) => (
                           <React.Fragment key={cIdx}>
                             <th
-                              className="py-0.5 px-1 text-center font-extrabold border-r border-slate-300 w-7"
+                              className={`py-0.5 px-1 text-center font-extrabold border-r border-slate-300 ${hasAnyTakaNo ? "whitespace-nowrap min-w-[36px]" : "w-7"}`}
                               style={{ color: accent }}
                             >
-                              Srl
+                              {idColHeader}
                             </th>
                             <th
                               className="py-0.5 px-1 text-right font-extrabold last:border-r-0"
@@ -3734,10 +3981,13 @@ export const TradeModule: React.FC<{
                           <tr key={rIdx} className="leading-[1.25] border-b border-slate-100">
                             {cols.map((col, cIdx) => {
                               const entry = col.rows[rIdx]?.entry ?? null;
+                              const idLabel = entry
+                                ? (entry.takaNumber || "").trim() || String(entry.srl)
+                                : "";
                               return (
                                 <React.Fragment key={cIdx}>
-                                  <td className="py-[1.5px] px-1 text-center font-mono font-normal text-slate-900 border-r border-slate-200">
-                                    {entry ? entry.srl : ""}
+                                  <td className="py-[1.5px] px-1 text-center font-mono font-normal text-slate-900 border-r border-slate-200 whitespace-nowrap">
+                                    {idLabel}
                                   </td>
                                   <td
                                     className="py-[1.5px] px-1 text-right font-mono font-normal text-slate-900 tabular-nums"
@@ -3860,7 +4110,10 @@ export const TradeModule: React.FC<{
                         onClick={() => {
                           setSendingWaPdf(true);
                           const pdf = buildChallanPdfFile(
-                            printVoucher,
+                            {
+                              ...printVoucher,
+                              details: { ...printVoucher.details, challanEntries: entries },
+                            },
                             workspace,
                             appPrefs,
                             partyRec,
@@ -3888,7 +4141,10 @@ export const TradeModule: React.FC<{
                         className="h-8 text-xs gap-1"
                         onClick={() => {
                           const pdf = buildChallanPdfFile(
-                            printVoucher,
+                            {
+                              ...printVoucher,
+                              details: { ...printVoucher.details, challanEntries: entries },
+                            },
                             workspace,
                             appPrefs,
                             partyRec,

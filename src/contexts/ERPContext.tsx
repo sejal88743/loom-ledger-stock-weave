@@ -15,6 +15,7 @@ import {
   calculateTakaAverageWet,
   computeBeamMeterAfterTakaChange,
   DEFAULT_APP_PREFERENCES,
+  findActiveBeamForMachine,
   isMeterUnit,
   mergeAppPreferences,
   round2,
@@ -45,7 +46,9 @@ import {
   mergePendingSyncOps,
   pushFullWorkspaceBundle,
   runSupabaseDiagnostics,
+  sendWorkspaceBroadcast,
   setSupabaseRuntimeConfig,
+  subscribeWorkspaceBroadcast,
   subscribeWorkspaceRealtime,
   type PendingSyncOps,
   type SupabaseDiagnosticsResult,
@@ -414,6 +417,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const pendingVersionsRef = useRef<Map<string, number>>(new Map());
   const workspaceVersionRef = useRef(0);
   const realtimeChannelRef = useRef<ReturnType<typeof subscribeWorkspaceRealtime>>(null);
+  const liveBroadcastChannelRef = useRef<ReturnType<typeof subscribeWorkspaceBroadcast>>(null);
+  const clientIdRef = useRef<string>(makeSafeId("tab"));
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptRef = useRef(0);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -424,6 +429,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const connectingUidRef = useRef<string | null>(null);
   const lastSyncToastAtRef = useRef(0);
   const refreshingRemoteRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
   const realtimeDroppedRef = useRef(false);
   const lastCloudErrorRef = useRef("");
   const mountedRef = useRef(true);
@@ -478,206 +484,201 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const isPendingUpsert = (tbl: SyncTableName, id: string): boolean =>
         pending.upserts[tbl].includes(id);
 
-      let changed = false;
-      setState((prev) => {
-        let next: LocalDBState = prev;
-        const { table, eventType, newRow, oldRow } = payload;
+      const prev = stateRef.current;
+      let next: LocalDBState = prev;
+      const { table, eventType, newRow, oldRow } = payload;
 
-        const upsertById = <T extends { id: string; updatedAt?: unknown }>(
-          tbl: SyncTableName,
-          arr: T[],
-          rec: T,
-        ): T[] => {
-          if (isPendingDelete(tbl, rec.id)) return arr;
-          const idx = arr.findIndex((x) => x.id === rec.id);
-          if (idx === -1) return [rec, ...arr];
-          const existing = arr[idx]!;
-          const inMs = toMs(rec.updatedAt);
-          const curMs = toMs(existing.updatedAt);
-          if (isPendingUpsert(tbl, rec.id)) {
-            if (inMs === 0 || curMs === 0 || inMs <= curMs) return arr;
-          } else if (inMs > 0 && curMs > 0 && inMs < curMs) {
-            return arr;
+      const upsertById = <T extends { id: string; updatedAt?: unknown }>(
+        tbl: SyncTableName,
+        arr: T[],
+        rec: T,
+      ): T[] => {
+        if (isPendingDelete(tbl, rec.id)) return arr;
+        const idx = arr.findIndex((x) => x.id === rec.id);
+        if (idx === -1) return [rec, ...arr];
+        const existing = arr[idx]!;
+        const inMs = toMs(rec.updatedAt);
+        const curMs = toMs(existing.updatedAt);
+        if (isPendingUpsert(tbl, rec.id)) {
+          if (inMs === 0 || curMs === 0 || inMs <= curMs) return arr;
+        } else if (inMs > 0 && curMs > 0 && inMs < curMs) {
+          return arr;
+        }
+        const copy = [...arr];
+        copy[idx] = rec;
+        return copy;
+      };
+
+      if (table === "workspaces" && newRow && eventType !== "DELETE") {
+        const mapped = mapWorkspaceRow(newRow);
+        const inMs = toMs(mapped.workspace.updatedAt);
+        const curMs = toMs(prev.workspace.updatedAt);
+        const allowOverwrite = pending.workspaceDirty
+          ? inMs > 0 && curMs > 0 && inMs > curMs
+          : inMs === 0 || curMs === 0 || inMs >= curMs;
+        if (allowOverwrite) {
+          const hasCompany = prev.companies.some((c) => c.id === mapped.activeCompanyId);
+          if (!hasCompany && mapped.activeCompanyId) {
+            pendingActiveCompanyIdRef.current = mapped.activeCompanyId;
+          } else {
+            pendingActiveCompanyIdRef.current = null;
           }
-          const copy = [...arr];
-          copy[idx] = rec;
-          return copy;
-        };
-
-        if (table === "workspaces" && newRow && eventType !== "DELETE") {
-          const mapped = mapWorkspaceRow(newRow);
-          const inMs = toMs(mapped.workspace.updatedAt);
-          const curMs = toMs(prev.workspace.updatedAt);
-          const allowOverwrite = pending.workspaceDirty
-            ? inMs > 0 && curMs > 0 && inMs > curMs
-            : inMs === 0 || curMs === 0 || inMs >= curMs;
-          if (allowOverwrite) {
-            const hasCompany = prev.companies.some((c) => c.id === mapped.activeCompanyId);
-            if (!hasCompany && mapped.activeCompanyId) {
-              pendingActiveCompanyIdRef.current = mapped.activeCompanyId;
+          next = {
+            ...prev,
+            workspace: mapped.workspace,
+            activeCompanyId: hasCompany ? mapped.activeCompanyId : prev.activeCompanyId,
+          };
+        }
+      } else if (table === "companies") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          const delId = String(oldRow["id"]);
+          if (!isPendingUpsert("companies", delId)) {
+            const filtered = prev.companies.filter((c) => c.id !== delId);
+            if (filtered.length > 0) {
+              next = {
+                ...prev,
+                companies: filtered,
+                activeCompanyId:
+                  prev.activeCompanyId === delId ? filtered[0]!.id : prev.activeCompanyId,
+              };
+            }
+          }
+        } else if (newRow) {
+          const mappedCompany = mapCompanyRow(newRow);
+          const nextCompanies = upsertById("companies", prev.companies, mappedCompany);
+          const shouldActivatePending =
+            pendingActiveCompanyIdRef.current &&
+            mappedCompany.id === pendingActiveCompanyIdRef.current;
+          if (shouldActivatePending) pendingActiveCompanyIdRef.current = null;
+          next = {
+            ...prev,
+            companies: nextCompanies,
+            activeCompanyId: shouldActivatePending ? mappedCompany.id : prev.activeCompanyId,
+          };
+        }
+      } else if (table === "staff_members") {
+        if (eventType === "DELETE" && oldRow?.["uid"]) {
+          const delUid = String(oldRow["uid"]);
+          if (!isPendingUpsert("staff_members", delUid)) {
+            next = { ...prev, staff: prev.staff.filter((s) => s.uid !== delUid) };
+          }
+        } else if (newRow) {
+          const rec = mapStaffRow(newRow);
+          if (!isPendingDelete("staff_members", rec.uid)) {
+            const idx = prev.staff.findIndex((s) => s.uid === rec.uid);
+            if (idx === -1) {
+              next = { ...prev, staff: [...prev.staff, rec] };
             } else {
-              pendingActiveCompanyIdRef.current = null;
-            }
-            next = {
-              ...prev,
-              workspace: mapped.workspace,
-              activeCompanyId: hasCompany ? mapped.activeCompanyId : prev.activeCompanyId,
-            };
-          }
-        } else if (table === "companies") {
-          if (eventType === "DELETE" && oldRow?.["id"]) {
-            const delId = String(oldRow["id"]);
-            if (!isPendingUpsert("companies", delId)) {
-              const filtered = prev.companies.filter((c) => c.id !== delId);
-              if (filtered.length > 0) {
-                next = {
-                  ...prev,
-                  companies: filtered,
-                  activeCompanyId:
-                    prev.activeCompanyId === delId ? filtered[0]!.id : prev.activeCompanyId,
-                };
+              const existing = prev.staff[idx]!;
+              const inMs = toMs(rec.updatedAt);
+              const curMs = toMs(existing.updatedAt);
+              const allow = isPendingUpsert("staff_members", rec.uid)
+                ? inMs > 0 && curMs > 0 && inMs > curMs
+                : inMs === 0 || curMs === 0 || inMs >= curMs;
+              if (allow) {
+                const nextStaff = prev.staff.map((s, i) => (i === idx ? rec : s));
+                next = { ...prev, staff: nextStaff };
               }
             }
-          } else if (newRow) {
-            const mappedCompany = mapCompanyRow(newRow);
-            const nextCompanies = upsertById("companies", prev.companies, mappedCompany);
-            const shouldActivatePending =
-              pendingActiveCompanyIdRef.current &&
-              mappedCompany.id === pendingActiveCompanyIdRef.current;
-            if (shouldActivatePending) pendingActiveCompanyIdRef.current = null;
-            next = {
-              ...prev,
-              companies: nextCompanies,
-              activeCompanyId: shouldActivatePending ? mappedCompany.id : prev.activeCompanyId,
-            };
-          }
-        } else if (table === "staff_members") {
-          if (eventType === "DELETE" && oldRow?.["uid"]) {
-            const delUid = String(oldRow["uid"]);
-            if (!isPendingUpsert("staff_members", delUid)) {
-              next = { ...prev, staff: prev.staff.filter((s) => s.uid !== delUid) };
-            }
-          } else if (newRow) {
-            const rec = mapStaffRow(newRow);
-            if (!isPendingDelete("staff_members", rec.uid)) {
-              const idx = prev.staff.findIndex((s) => s.uid === rec.uid);
-              if (idx === -1) {
-                next = { ...prev, staff: [...prev.staff, rec] };
-              } else {
-                const existing = prev.staff[idx]!;
-                const inMs = toMs(rec.updatedAt);
-                const curMs = toMs(existing.updatedAt);
-                const allow = isPendingUpsert("staff_members", rec.uid)
-                  ? inMs > 0 && curMs > 0 && inMs > curMs
-                  : inMs === 0 || curMs === 0 || inMs >= curMs;
-                if (allow) {
-                  const nextStaff = prev.staff.map((s, i) => (i === idx ? rec : s));
-                  next = { ...prev, staff: nextStaff };
-                }
-              }
-            }
-          }
-        } else if (table === "masters") {
-          if (eventType === "DELETE" && oldRow?.["id"]) {
-            const delId = String(oldRow["id"]);
-            if (!isPendingUpsert("masters", delId)) {
-              next = { ...prev, masters: prev.masters.filter((m) => m.id !== delId) };
-            }
-          } else if (newRow) {
-            next = { ...prev, masters: upsertById("masters", prev.masters, mapMasterRow(newRow)) };
-          }
-        } else if (table === "vouchers") {
-          if (eventType === "DELETE" && oldRow?.["id"]) {
-            const delId = String(oldRow["id"]);
-            if (!isPendingUpsert("vouchers", delId)) {
-              next = { ...prev, vouchers: prev.vouchers.filter((v) => v.id !== delId) };
-            }
-          } else if (newRow) {
-            next = {
-              ...prev,
-              vouchers: upsertById("vouchers", prev.vouchers, mapVoucherRow(newRow)),
-            };
-          }
-        } else if (table === "beams") {
-          if (eventType === "DELETE" && oldRow?.["id"]) {
-            const delId = String(oldRow["id"]);
-            if (!isPendingUpsert("beams", delId)) {
-              next = { ...prev, beams: prev.beams.filter((b) => b.id !== delId) };
-            }
-          } else if (newRow) {
-            next = { ...prev, beams: upsertById("beams", prev.beams, mapBeamRow(newRow)) };
-          }
-        } else if (table === "takas") {
-          if (eventType === "DELETE" && oldRow?.["id"]) {
-            const delId = String(oldRow["id"]);
-            if (!isPendingUpsert("takas", delId)) {
-              next = { ...prev, takas: prev.takas.filter((t) => t.id !== delId) };
-            }
-          } else if (newRow) {
-            next = { ...prev, takas: upsertById("takas", prev.takas, mapTakaRow(newRow)) };
-          }
-        } else if (table === "stock_ledger") {
-          if (eventType === "DELETE" && oldRow?.["id"]) {
-            const delId = String(oldRow["id"]);
-            if (!isPendingUpsert("stock_ledger", delId)) {
-              next = {
-                ...prev,
-                stockLedger: prev.stockLedger.filter((s) => s.id !== delId),
-              };
-            }
-          } else if (newRow) {
-            next = {
-              ...prev,
-              stockLedger: upsertById("stock_ledger", prev.stockLedger, mapStockLedgerRow(newRow)),
-            };
-          }
-        } else if (table === "ledger_entries") {
-          if (eventType === "DELETE" && oldRow?.["id"]) {
-            const delId = String(oldRow["id"]);
-            if (!isPendingUpsert("ledger_entries", delId)) {
-              next = {
-                ...prev,
-                ledgerEntries: prev.ledgerEntries.filter((l) => l.id !== delId),
-              };
-            }
-          } else if (newRow) {
-            next = {
-              ...prev,
-              ledgerEntries: upsertById(
-                "ledger_entries",
-                prev.ledgerEntries,
-                mapLedgerEntryRow(newRow),
-              ),
-            };
-          }
-        } else if (table === "operations") {
-          if (eventType === "DELETE" && oldRow?.["id"]) {
-            const delId = String(oldRow["id"]);
-            if (!isPendingUpsert("operations", delId)) {
-              next = {
-                ...prev,
-                operations: prev.operations.filter((o) => o.id !== delId),
-              };
-            }
-          } else if (newRow) {
-            next = {
-              ...prev,
-              operations: upsertById("operations", prev.operations, mapOperationRow(newRow)),
-            };
           }
         }
+      } else if (table === "masters") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          const delId = String(oldRow["id"]);
+          if (!isPendingUpsert("masters", delId)) {
+            next = { ...prev, masters: prev.masters.filter((m) => m.id !== delId) };
+          }
+        } else if (newRow) {
+          next = { ...prev, masters: upsertById("masters", prev.masters, mapMasterRow(newRow)) };
+        }
+      } else if (table === "vouchers") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          const delId = String(oldRow["id"]);
+          if (!isPendingUpsert("vouchers", delId)) {
+            next = { ...prev, vouchers: prev.vouchers.filter((v) => v.id !== delId) };
+          }
+        } else if (newRow) {
+          next = {
+            ...prev,
+            vouchers: upsertById("vouchers", prev.vouchers, mapVoucherRow(newRow)),
+          };
+        }
+      } else if (table === "beams") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          const delId = String(oldRow["id"]);
+          if (!isPendingUpsert("beams", delId)) {
+            next = { ...prev, beams: prev.beams.filter((b) => b.id !== delId) };
+          }
+        } else if (newRow) {
+          next = { ...prev, beams: upsertById("beams", prev.beams, mapBeamRow(newRow)) };
+        }
+      } else if (table === "takas") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          const delId = String(oldRow["id"]);
+          if (!isPendingUpsert("takas", delId)) {
+            next = { ...prev, takas: prev.takas.filter((t) => t.id !== delId) };
+          }
+        } else if (newRow) {
+          next = { ...prev, takas: upsertById("takas", prev.takas, mapTakaRow(newRow)) };
+        }
+      } else if (table === "stock_ledger") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          const delId = String(oldRow["id"]);
+          if (!isPendingUpsert("stock_ledger", delId)) {
+            next = {
+              ...prev,
+              stockLedger: prev.stockLedger.filter((s) => s.id !== delId),
+            };
+          }
+        } else if (newRow) {
+          next = {
+            ...prev,
+            stockLedger: upsertById("stock_ledger", prev.stockLedger, mapStockLedgerRow(newRow)),
+          };
+        }
+      } else if (table === "ledger_entries") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          const delId = String(oldRow["id"]);
+          if (!isPendingUpsert("ledger_entries", delId)) {
+            next = {
+              ...prev,
+              ledgerEntries: prev.ledgerEntries.filter((l) => l.id !== delId),
+            };
+          }
+        } else if (newRow) {
+          next = {
+            ...prev,
+            ledgerEntries: upsertById(
+              "ledger_entries",
+              prev.ledgerEntries,
+              mapLedgerEntryRow(newRow),
+            ),
+          };
+        }
+      } else if (table === "operations") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          const delId = String(oldRow["id"]);
+          if (!isPendingUpsert("operations", delId)) {
+            next = {
+              ...prev,
+              operations: prev.operations.filter((o) => o.id !== delId),
+            };
+          }
+        } else if (newRow) {
+          next = {
+            ...prev,
+            operations: upsertById("operations", prev.operations, mapOperationRow(newRow)),
+          };
+        }
+      }
 
-        if (next !== prev) {
-          changed = true;
-          stateRef.current = next;
-          persistLocalState(next);
-        }
-        return next;
-      });
-      if (changed) {
+      if (next !== prev) {
+        stateRef.current = next;
+        setState(next);
+        persistLocalState(next);
         broadcastLocalUpdate();
       }
-      setCloudSync((prev) => ({ ...prev, lastSyncedAt: new Date().toISOString() }));
+      setCloudSync((c) => ({ ...c, lastSyncedAt: new Date().toISOString() }));
     },
     [broadcastLocalUpdate],
   );
@@ -752,6 +753,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           lastSyncedAt: new Date().toISOString(),
           error: null,
         }));
+        sendWorkspaceBroadcast(liveBroadcastChannelRef.current, clientIdRef.current);
         succeeded = true;
       };
 
@@ -792,7 +794,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const refreshRemoteSilently = useCallback(async () => {
-    if (!cloudMetaRef.current.connected || refreshingRemoteRef.current) return;
+    if (!cloudMetaRef.current.connected) return;
+    if (refreshingRemoteRef.current) {
+      pendingRefreshRef.current = true;
+      return;
+    }
     refreshingRemoteRef.current = true;
     try {
       // Always upload any pending local changes first so nothing entered offline is overwritten
@@ -816,6 +822,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // Keep current state intact if background refresh fails temporarily
     } finally {
       refreshingRemoteRef.current = false;
+      if (pendingRefreshRef.current && mountedRef.current && cloudMetaRef.current.connected) {
+        pendingRefreshRef.current = false;
+        void refreshRemoteSilently();
+      }
     }
   }, [broadcastLocalUpdate, flushPendingSync]);
 
@@ -853,9 +863,27 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         realtimeChannelRef.current = null;
       }
+      if (liveBroadcastChannelRef.current) {
+        try {
+          await supabase.removeChannel(liveBroadcastChannelRef.current);
+        } catch {
+          // Ignore removal error on stale broadcast channel
+        }
+        liveBroadcastChannelRef.current = null;
+      }
 
       if (!mountedRef.current || !cloudMetaRef.current.connected) return;
       if (cloudMetaRef.current.workspaceId !== wsId) return;
+
+      liveBroadcastChannelRef.current = subscribeWorkspaceBroadcast(
+        wsId,
+        clientIdRef.current,
+        () => {
+          if (mountedRef.current && cloudMetaRef.current.connected) {
+            void refreshRemoteSilently();
+          }
+        },
+      );
 
       realtimeChannelRef.current = subscribeWorkspaceRealtime(
         wsId,
@@ -1149,6 +1177,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (supabase && realtimeChannelRef.current) {
         void supabase.removeChannel(realtimeChannelRef.current);
         realtimeChannelRef.current = null;
+      }
+      if (supabase && liveBroadcastChannelRef.current) {
+        void supabase.removeChannel(liveBroadcastChannelRef.current);
+        liveBroadcastChannelRef.current = null;
       }
     };
   }, [attachRealtimeChannel, connectDirectSupabase, refreshRemoteSilently, stopFallbackPoll]);
@@ -1476,6 +1508,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setState(merged);
       persistLocalState(merged);
       broadcastLocalUpdate();
+      sendWorkspaceBroadcast(liveBroadcastChannelRef.current, clientIdRef.current);
       setCloudSync((c) => ({
         ...c,
         syncing: countPendingSyncOps(pendingOpsRef.current) > 0,
@@ -2413,11 +2446,21 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (dup) throw new Error(`Duplicate Taka Number "${data.takaNumber}" detected.`);
 
       const existingTaka = takas.find((t) => t.id === id);
+      if (existingTaka && existingTaka.status === "Sold") {
+        throw new Error(
+          `Taka "${existingTaka.takaNumber}" Sold hai — ise edit ya split nahi kar sakte.`,
+        );
+      }
       const grossWeight = Number(data.details?.["grossWeight"] ?? data.netWeight);
       const basisWeight = workspace.takaAvgWeightBasis === "gross" ? grossWeight : data.netWeight;
       const avgWet = calculateTakaAverageWet(basisWeight, data.meter);
       const cleanMeter = round2(data.meter);
-      const newBeamNo = (data.beamNumber || "").trim();
+      const rawBeamNo = (data.beamNumber || "").trim();
+      const autoMachineBeam =
+        !rawBeamNo && data.machineNumber
+          ? findActiveBeamForMachine(stateRef.current.beams, data.machineNumber)
+          : undefined;
+      const newBeamNo = rawBeamNo || autoMachineBeam?.beamNumber || "";
       const oldBeamNo = (existingTaka?.beamNumber || "").trim();
       const nowIso = new Date().toISOString();
 
@@ -2520,7 +2563,12 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const grossWeight = Number(data.details?.["grossWeight"] ?? data.netWeight);
         const basisWeight = workspace.takaAvgWeightBasis === "gross" ? grossWeight : data.netWeight;
         const avgWet = calculateTakaAverageWet(basisWeight, cleanMeter);
-        const cleanBeam = (data.beamNumber || "").trim();
+        const rawBeam = (data.beamNumber || "").trim();
+        const autoMachineBeam =
+          !rawBeam && data.machineNumber
+            ? findActiveBeamForMachine(stateRef.current.beams, data.machineNumber)
+            : undefined;
+        const cleanBeam = rawBeam || autoMachineBeam?.beamNumber || "";
 
         newRecords.push({
           id,
@@ -2598,6 +2646,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteTaka = useCallback(
     async (id: string) => {
+      const targetCheck = stateRef.current.takas.find((t) => t.id === id);
+      if (targetCheck && targetCheck.status === "Sold") {
+        throw new Error(`Taka "${targetCheck.takaNumber}" Sold hai — ise delete nahi kar sakte.`);
+      }
       const nowIso = new Date().toISOString();
       await commitAndConfirm((prev) => {
         const target = prev.takas.find((t) => t.id === id);

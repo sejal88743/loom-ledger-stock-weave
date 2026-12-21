@@ -1,10 +1,12 @@
 import type {
   AppPreferences,
+  BeamRecord,
   BeamStatus,
   LedgerEntry,
   MasterRecord,
   ScanGeminiModel,
   StockLedgerEntry,
+  TakaRecord,
   VoucherLineItem,
   VoucherRecord,
 } from "@/types/erp";
@@ -886,6 +888,93 @@ export function computeBeamMeterAfterTakaChange(
     nextStatus = "Running";
   }
   return { nextMeter, nextStatus };
+}
+
+const INACTIVE_BEAM_STATUSES: ReadonlySet<BeamStatus> = new Set([
+  "Completed",
+  "Returned",
+  "Damaged",
+  "Closed",
+]);
+
+const BEAM_STATUS_PRIORITY: Record<BeamStatus, number> = {
+  Running: 4,
+  Issued: 3,
+  Ready: 2,
+  New: 1,
+  Completed: 0,
+  Returned: 0,
+  Damaged: 0,
+  Closed: 0,
+};
+
+export function normalizeMachineKey(raw?: unknown): string {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  const digits = s.replace(/\D+/g, "");
+  if (digits) return digits.replace(/^0+/, "") || "0";
+  return s.toLowerCase();
+}
+
+export function findActiveBeamForMachine(
+  beams: BeamRecord[],
+  machineNumber?: unknown,
+): BeamRecord | undefined {
+  const targetKey = normalizeMachineKey(machineNumber);
+  if (!targetKey) return undefined;
+
+  const candidates = beams.filter(
+    (b) =>
+      normalizeMachineKey(b.machineNumber) === targetKey && !INACTIVE_BEAM_STATUSES.has(b.status),
+  );
+  if (candidates.length === 0) return undefined;
+
+  candidates.sort((a, b) => {
+    const aHasMtr = a.currentMeter > 0 ? 1 : 0;
+    const bHasMtr = b.currentMeter > 0 ? 1 : 0;
+    if (aHasMtr !== bHasMtr) return bHasMtr - aHasMtr;
+
+    const aPrio = BEAM_STATUS_PRIORITY[a.status] ?? 0;
+    const bPrio = BEAM_STATUS_PRIORITY[b.status] ?? 0;
+    if (aPrio !== bPrio) return bPrio - aPrio;
+
+    const aStamp = String(a.updatedAt || a.beamDate || a.createdAt || "");
+    const bStamp = String(b.updatedAt || b.beamDate || b.createdAt || "");
+    return bStamp.localeCompare(aStamp);
+  });
+
+  return candidates[0];
+}
+
+export interface BeamProductionStat {
+  takaCount: number;
+  producedMeter: number;
+  producedWeight: number;
+}
+
+export function computeBeamProductionStats(
+  beams: BeamRecord[],
+  takas: TakaRecord[],
+): Map<string, BeamProductionStat> {
+  const statsByBeamId = new Map<string, BeamProductionStat>();
+  const beamIdByNumber = new Map<string, string>();
+  for (const bm of beams) {
+    const key = bm.beamNumber.trim().toLowerCase();
+    if (key) beamIdByNumber.set(key, bm.id);
+    statsByBeamId.set(bm.id, { takaCount: 0, producedMeter: 0, producedWeight: 0 });
+  }
+  for (const tk of takas) {
+    if (tk.status === "Cancelled") continue;
+    const bKey = (tk.beamNumber || "").trim().toLowerCase();
+    if (!bKey) continue;
+    const beamId = beamIdByNumber.get(bKey);
+    if (!beamId) continue;
+    const prev = statsByBeamId.get(beamId)!;
+    prev.takaCount += 1;
+    prev.producedMeter = round2(prev.producedMeter + Number(tk.meter || 0));
+    prev.producedWeight = round2(prev.producedWeight + Number(tk.netWeight || 0));
+  }
+  return statsByBeamId;
 }
 
 export interface ItemWiseStockUsageRow {

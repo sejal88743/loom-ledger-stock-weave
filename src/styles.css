@@ -5,9 +5,15 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
-  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display:
+    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+  --font-sans:
+    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+  --font-mono:
+    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
 
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -125,10 +131,12 @@
     border-color: var(--color-border);
   }
 
+  html,
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
     font-family: var(--font-sans);
+    font-weight: 700;
     -webkit-font-smoothing: antialiased;
   }
 
@@ -137,10 +145,13 @@
   h3,
   h4 {
     font-family: var(--font-display);
+    font-weight: 700;
   }
 }
 
+.font-mono,
 .tabular-nums {
+  font-family: var(--font-sans) !important;
   font-variant-numeric: tabular-nums;
 }
 
@@ -481,6 +492,36 @@ input.no-spin[type="number"]::-webkit-inner-spin-button {
   main .bg-card {
     border-color: rgba(99, 102, 241, 0.2);
     box-shadow: 0 1px 2px rgba(30, 64, 175, 0.06);
+  }
+
+  /* System bold typography across all cards, options, tables, menus, dialogs & buttons */
+  html,
+  body,
+  button,
+  a,
+  select,
+  option,
+  input,
+  textarea,
+  label,
+  table,
+  th,
+  td,
+  aside,
+  nav,
+  header,
+  main,
+  [role="dialog"],
+  [role="menu"],
+  [role="menuitem"],
+  [role="option"],
+  [role="listbox"],
+  main section,
+  main .bg-card,
+  main [class*="rounded-xl"],
+  main [class*="rounded-lg"] {
+    font-family: var(--font-sans) !important;
+    font-weight: 700 !important;
   }
 
   /* Keep non-button inputs tidy and softly tinted */

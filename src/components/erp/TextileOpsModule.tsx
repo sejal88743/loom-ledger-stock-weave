@@ -20,9 +20,12 @@ import { toast } from "sonner";
 import { todayISO, useERP } from "@/contexts/ERPContext";
 import {
   calculateTakaAverageWet,
+  computeBeamProductionStats,
+  findActiveBeamForMachine,
   formatINR,
   formatNumber,
   formatUnitLabel,
+  normalizeMachineKey,
   round2,
 } from "@/lib/erp-math";
 import { downloadCSV, downloadExcel, parseCSV, triggerPrint } from "@/lib/export-utils";
@@ -98,7 +101,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
   const [takaModal, setTakaModal] = useState(false);
   const [scanTakaModal, setScanTakaModal] = useState(false);
   const [scanningTaka, setScanningTaka] = useState(false);
-  const [scanDefaultBeam, setScanDefaultBeam] = useState("");
   const [scanSelectedItemId, setScanSelectedItemId] = useState("");
   const [scanDefaultQuality, setScanDefaultQuality] = useState("");
   const [scanRows, setScanRows] = useState<
@@ -114,7 +116,6 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
   const [quickScanSerial, setQuickScanSerial] = useState("");
   const [quickScanMachine, setQuickScanMachine] = useState("");
   const [quickScanMeter, setQuickScanMeter] = useState("");
-  const [quickScanBeam, setQuickScanBeam] = useState("");
   const [quickBarcodeLine, setQuickBarcodeLine] = useState("");
 
   const [bulkTakaModal, setBulkTakaModal] = useState(false);
@@ -127,6 +128,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
   const [bulkMeter, setBulkMeter] = useState(120);
   const [bulkWeight, setBulkWeight] = useState(12);
   const [bulkQuality, setBulkQuality] = useState("60x60 Cotton Cambric");
+  const [bulkMachine, setBulkMachine] = useState("");
 
   // Stock filter
   const [stockCategory, setStockCategory] = useState("all");
@@ -154,6 +156,33 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
   // BEAM MANAGEMENT
   // =========================================================================
   if (mode === "beam") {
+    const beamStats = computeBeamProductionStats(beams, takas);
+    const machineKeys = Array.from(
+      new Set([
+        ...looms.map((l) => l.code),
+        ...beams.map((b) => (b.machineNumber || "").trim()).filter(Boolean),
+      ]),
+    );
+    const seenMachineKeys = new Set<string>();
+    const machineLoadedList: Array<{
+      machineLabel: string;
+      machineKey: string;
+      beam: BeamRecord | undefined;
+    }> = [];
+    for (const label of machineKeys) {
+      const mKey = normalizeMachineKey(label);
+      if (!mKey || seenMachineKeys.has(mKey)) continue;
+      seenMachineKeys.add(mKey);
+      machineLoadedList.push({
+        machineLabel: label,
+        machineKey: mKey,
+        beam: findActiveBeamForMachine(beams, label),
+      });
+    }
+    machineLoadedList.sort((a, b) =>
+      a.machineKey.localeCompare(b.machineKey, undefined, { numeric: true }),
+    );
+
     const filteredBeams = beams
       .filter((b) => (statusFilter === "all" ? true : b.status === statusFilter))
       .filter((b) => {
@@ -345,6 +374,60 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
           </div>
         </div>
 
+        {machineLoadedList.length > 0 && (
+          <div className="rounded-lg border bg-card p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <div className="text-[11px] font-semibold">
+                Machine-wise Active Loaded Beams (Production Auto-Counted Here)
+              </div>
+              <div className="text-[10px] text-muted-foreground">
+                Jab tak beam machine me loaded rahega, us machine ka har taka production isi beam me
+                count hoga
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
+              {machineLoadedList.map((entry) => {
+                const stat = entry.beam ? beamStats.get(entry.beam.id) : undefined;
+                return (
+                  <div
+                    key={entry.machineKey}
+                    className={`rounded-md border px-2.5 py-2 text-[11px] ${
+                      entry.beam
+                        ? "bg-emerald-50/60 border-emerald-200 dark:bg-emerald-950/30 dark:border-emerald-800/60"
+                        : "bg-muted/30 border-dashed"
+                    }`}
+                  >
+                    <div className="font-mono font-bold text-foreground">
+                      M{entry.machineKey}{" "}
+                      <span className="font-normal text-muted-foreground">
+                        ({entry.machineLabel})
+                      </span>
+                    </div>
+                    {entry.beam ? (
+                      <div className="mt-0.5 space-y-0.5 font-mono">
+                        <div className="font-semibold text-emerald-800 dark:text-emerald-300 truncate">
+                          {entry.beam.beamNumber}
+                        </div>
+                        <div className="text-[10px] text-muted-foreground">
+                          Rem: {formatNumber(entry.beam.currentMeter)} mtr
+                        </div>
+                        <div className="text-[10px] text-foreground">
+                          Prod: {formatNumber(stat?.producedMeter ?? 0)} mtr ({stat?.takaCount ?? 0}{" "}
+                          taka)
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-1 text-[10px] text-amber-700 dark:text-amber-400">
+                        No beam loaded
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div className="rounded-lg border bg-card overflow-x-auto">
           <table className="w-full text-xs">
             <thead className="bg-muted/40 border-b text-muted-foreground">
@@ -354,6 +437,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 <th className="p-2.5 text-left">Quality / Purchase Ref</th>
                 <th className="p-2.5 text-left">Machine</th>
                 <th className="p-2.5 text-right">Initial mtr</th>
+                <th className="p-2.5 text-right">Produced / Takas</th>
                 <th className="p-2.5 text-right">Remaining mtr</th>
                 <th className="p-2.5 text-right">Net Wt (kg)</th>
                 <th className="p-2.5 text-left">Status</th>
@@ -363,58 +447,83 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
             <tbody className="divide-y">
               {filteredBeams.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-8 text-center text-muted-foreground">
+                  <td colSpan={10} className="p-8 text-center text-muted-foreground">
                     No beam records found. Beams auto-add when saved from Purchase challan/bill.
                   </td>
                 </tr>
               ) : (
-                filteredBeams.map((b) => (
-                  <tr key={b.id}>
-                    <td className="p-2.5 font-mono font-medium">{b.beamNumber}</td>
-                    <td className="p-2.5 font-mono">{b.beamDate}</td>
-                    <td className="p-2.5">
-                      <div>{String(b.details["beamQuality"] || "—")}</div>
-                      <div className="text-[11px] text-muted-foreground">
-                        {b.details["purchaseVoucherNo"]
-                          ? `Pur: ${String(b.details["purchaseVoucherNo"])}${b.details["supplierName"] ? ` · ${String(b.details["supplierName"])}` : ""}`
-                          : `${String(b.details["yarnCount"] || "")} · ${Number(b.details["totalEnds"] ?? 0)} ends`}
-                      </div>
-                    </td>
-                    <td className="p-2.5 font-mono">{b.machineNumber || "Unallocated"}</td>
-                    <td className="p-2.5 text-right font-mono">{formatNumber(b.initialMeter)}</td>
-                    <td className="p-2.5 text-right font-mono font-semibold">
-                      {formatNumber(b.currentMeter)}
-                    </td>
-                    <td className="p-2.5 text-right font-mono">{formatNumber(b.netWeight)}</td>
-                    <td className="p-2.5">{b.status}</td>
-                    <td className="p-2.5 text-right no-print whitespace-nowrap">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7"
-                        onClick={() => {
-                          setEditBeam(b);
-                          setBeamForm({ ...b, ...b.details });
-                          setBeamModal(true);
-                        }}
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 text-destructive"
-                        onClick={() =>
-                          void deleteBeam(b.id).catch((err) =>
-                            toast.error(err instanceof Error ? err.message : "Delete failed"),
-                          )
-                        }
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </td>
-                  </tr>
-                ))
+                filteredBeams.map((b) => {
+                  const stat = beamStats.get(b.id) ?? {
+                    takaCount: 0,
+                    producedMeter: 0,
+                    producedWeight: 0,
+                  };
+                  const isActiveLoaded =
+                    Boolean(b.machineNumber) &&
+                    findActiveBeamForMachine(beams, b.machineNumber)?.id === b.id;
+                  return (
+                    <tr key={b.id}>
+                      <td className="p-2.5 font-mono font-medium">
+                        {b.beamNumber}
+                        {isActiveLoaded && (
+                          <div className="text-[10px] font-sans font-semibold text-emerald-700 dark:text-emerald-400">
+                            Loaded on M{normalizeMachineKey(b.machineNumber)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-2.5 font-mono">{b.beamDate}</td>
+                      <td className="p-2.5">
+                        <div>{String(b.details["beamQuality"] || "—")}</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {b.details["purchaseVoucherNo"]
+                            ? `Pur: ${String(b.details["purchaseVoucherNo"])}${b.details["supplierName"] ? ` · ${String(b.details["supplierName"])}` : ""}`
+                            : `${String(b.details["yarnCount"] || "")} · ${Number(b.details["totalEnds"] ?? 0)} ends`}
+                        </div>
+                      </td>
+                      <td className="p-2.5 font-mono">{b.machineNumber || "Unallocated"}</td>
+                      <td className="p-2.5 text-right font-mono">{formatNumber(b.initialMeter)}</td>
+                      <td className="p-2.5 text-right font-mono">
+                        <div className="font-semibold text-cyan-700 dark:text-cyan-300">
+                          {formatNumber(stat.producedMeter)} mtr
+                        </div>
+                        <div className="text-[10px] text-muted-foreground">
+                          {stat.takaCount} taka
+                        </div>
+                      </td>
+                      <td className="p-2.5 text-right font-mono font-semibold">
+                        {formatNumber(b.currentMeter)}
+                      </td>
+                      <td className="p-2.5 text-right font-mono">{formatNumber(b.netWeight)}</td>
+                      <td className="p-2.5">{b.status}</td>
+                      <td className="p-2.5 text-right no-print whitespace-nowrap">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7"
+                          onClick={() => {
+                            setEditBeam(b);
+                            setBeamForm({ ...b, ...b.details });
+                            setBeamModal(true);
+                          }}
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7 text-destructive"
+                          onClick={() =>
+                            void deleteBeam(b.id).catch((err) =>
+                              toast.error(err instanceof Error ? err.message : "Delete failed"),
+                            )
+                          }
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -468,7 +577,19 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 <Label className="text-xs">Machine / Loom</Label>
                 <Input
                   value={String(beamForm["machineNumber"] || "")}
-                  onChange={(e) => setBeamForm((p) => ({ ...p, machineNumber: e.target.value }))}
+                  onChange={(e) => {
+                    const nextM = e.target.value;
+                    setBeamForm((p) => {
+                      const prevStatus = String(p["status"] || "New");
+                      const shouldRun =
+                        Boolean(nextM.trim()) && (prevStatus === "New" || prevStatus === "Ready");
+                      return {
+                        ...p,
+                        machineNumber: nextM,
+                        ...(shouldRun ? { status: "Running" } : {}),
+                      };
+                    });
+                  }}
                   list="ll_looms"
                   className="h-8 text-xs font-mono"
                 />
@@ -479,6 +600,21 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     </option>
                   ))}
                 </datalist>
+                {(() => {
+                  const mVal = String(beamForm["machineNumber"] || "").trim();
+                  if (!mVal) return null;
+                  const existingOnM = findActiveBeamForMachine(
+                    beams.filter((b) => b.id !== editBeam?.id),
+                    mVal,
+                  );
+                  if (!existingOnM) return null;
+                  return (
+                    <div className="mt-0.5 text-[10px] text-amber-700 dark:text-amber-400">
+                      M{normalizeMachineKey(mVal)} me already {existingOnM.beamNumber} loaded hai —
+                      unload hone par use Completed/Returned karein.
+                    </div>
+                  );
+                })()}
               </div>
               <div className="col-span-2">
                 <Label className="text-xs">Beam Quality</Label>
@@ -614,6 +750,8 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
       .sort((a, b) => b.takaDate.localeCompare(a.takaDate));
 
     const openNewTaka = () => {
+      const defaultMachine = looms[0]?.code || "LM-01";
+      const loadedBeam = findActiveBeamForMachine(beams, defaultMachine);
       setEditTaka(null);
       setTakaForm({
         takaNumber: `TK-${String(takas.length + 1).padStart(4, "0")}`,
@@ -623,8 +761,8 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
         grossWeight: 12.2,
         tareWeight: 0.3,
         netWeight: 11.9,
-        machineNumber: looms[0]?.code || "LM-01",
-        beamNumber: beams[0]?.beamNumber || "",
+        machineNumber: defaultMachine,
+        beamNumber: loadedBeam?.beamNumber || "",
         quality: "60x60 Cotton Cambric",
         design: "Plain",
         colour: "Grey",
@@ -649,6 +787,10 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
 
     const handleSaveTaka = async (e: React.FormEvent) => {
       e.preventDefault();
+      if (editTaka && editTaka.status === "Sold") {
+        toast.error(`Taka "${editTaka.takaNumber}" Sold hai — ise edit nahi kar sakte.`);
+        return;
+      }
       try {
         await saveTaka({
           ...(editTaka ? { id: editTaka.id } : {}),
@@ -687,6 +829,8 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
 
     const handleBulkGenerate = async (e: React.FormEvent) => {
       e.preventDefault();
+      const targetMachine = bulkMachine.trim() || looms[0]?.code || "LM-01";
+      const loadedBeam = findActiveBeamForMachine(beams, targetMachine);
       const startNum = takas.length + 1;
       const batchItems = Array.from({ length: Math.min(50, Math.max(1, bulkCount)) }, (_, i) => ({
         takaNumber: `TK-${String(startNum + i).padStart(4, "0")}`,
@@ -695,14 +839,17 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
         meter: bulkMeter,
         netWeight: bulkWeight,
         averageWet: calculateTakaAverageWet(bulkWeight, bulkMeter),
-        machineNumber: looms[0]?.code || "LM-01",
+        machineNumber: targetMachine,
+        ...(loadedBeam ? { beamNumber: loadedBeam.beamNumber } : {}),
         quality: bulkQuality,
         godown: godowns[0]?.name || "Main Godown",
         details: { design: "Plain", colour: "Grey", grade: "A", grossWeight: bulkWeight },
       }));
       try {
         const savedCount = await bulkSaveTakas(batchItems);
-        toast.success(`Bulk created ${savedCount} Takas`);
+        toast.success(
+          `Bulk created ${savedCount} Takas on ${targetMachine}${loadedBeam ? ` (Beam ${loadedBeam.beamNumber})` : ""}`,
+        );
         setBulkTakaModal(false);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Bulk Taka save failed");
@@ -745,6 +892,10 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
 
     const handleSplitTaka = async (e: React.FormEvent) => {
       e.preventDefault();
+      if (splitTaka && splitTaka.status === "Sold") {
+        toast.error(`Taka "${splitTaka.takaNumber}" Sold hai — ise split nahi kar sakte.`);
+        return;
+      }
       if (!splitTaka || splitMeter <= 0 || splitMeter >= splitTaka.meter) {
         toast.error("Split meter must be > 0 and less than original Taka meter");
         return;
@@ -907,7 +1058,10 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
               variant="outline"
               size="sm"
               className="h-8 text-xs"
-              onClick={() => setBulkTakaModal(true)}
+              onClick={() => {
+                setBulkMachine(looms[0]?.code || "LM-01");
+                setBulkTakaModal(true);
+              }}
             >
               <Layers className="h-3.5 w-3.5 mr-1" /> Bulk Entry
             </Button>
@@ -916,16 +1070,13 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
               size="sm"
               className="h-8 text-xs gap-1"
               onClick={() => {
-                const defaultBm = beams.find((b) => b.currentMeter > 0)?.beamNumber || "";
-                const firstMDigits = (looms[0]?.code || "").replace(/\D+/g, "").replace(/^0+/, "");
-                setScanDefaultBeam(defaultBm);
+                const firstMDigits = normalizeMachineKey(looms[0]?.code || "");
                 setScanSelectedItemId("");
                 setScanDefaultQuality("");
                 setScanRows([]);
                 setQuickScanSerial(`TK-${String(takas.length + 1).padStart(4, "0")}`);
                 setQuickScanMachine(firstMDigits);
                 setQuickScanMeter("");
-                setQuickScanBeam(defaultBm);
                 setQuickBarcodeLine("");
                 setScanTakaModal(true);
               }}
@@ -1009,43 +1160,56 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         )}
                       </td>
                       <td className="p-2.5 text-right no-print whitespace-nowrap">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7"
-                          title="Split Taka"
-                          onClick={() => {
-                            setSplitTaka(t);
-                            setSplitMeter(round2(t.meter / 2));
-                            setSplitWeight(round2(t.netWeight / 2));
-                          }}
-                        >
-                          <Scissors className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7"
-                          onClick={() => {
-                            setEditTaka(t);
-                            setTakaForm({ ...t, ...t.details });
-                            setTakaModal(true);
-                          }}
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-destructive"
-                          onClick={() =>
-                            void deleteTaka(t.id).catch((err) =>
-                              toast.error(err instanceof Error ? err.message : "Delete failed"),
-                            )
-                          }
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
+                        {t.status === "Sold" ? (
+                          <span
+                            className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                            title="Sold taka cannot be split, edited, or deleted"
+                          >
+                            Locked (Sold)
+                          </span>
+                        ) : (
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7"
+                              title="Split Taka"
+                              onClick={() => {
+                                setSplitTaka(t);
+                                setSplitMeter(round2(t.meter / 2));
+                                setSplitWeight(round2(t.netWeight / 2));
+                              }}
+                            >
+                              <Scissors className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7"
+                              title="Edit Taka"
+                              onClick={() => {
+                                setEditTaka(t);
+                                setTakaForm({ ...t, ...t.details });
+                                setTakaModal(true);
+                              }}
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-destructive"
+                              title="Delete Taka"
+                              onClick={() =>
+                                void deleteTaka(t.id).catch((err) =>
+                                  toast.error(err instanceof Error ? err.message : "Delete failed"),
+                                )
+                              }
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </>
+                        )}
                       </td>
                     </tr>
                   );
@@ -1156,7 +1320,15 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 <Label className="text-xs">Machine / Loom</Label>
                 <Input
                   value={String(takaForm["machineNumber"] || "")}
-                  onChange={(e) => setTakaForm((p) => ({ ...p, machineNumber: e.target.value }))}
+                  onChange={(e) => {
+                    const nextM = e.target.value;
+                    const matched = findActiveBeamForMachine(beams, nextM);
+                    setTakaForm((p) => ({
+                      ...p,
+                      machineNumber: nextM,
+                      beamNumber: matched?.beamNumber || "",
+                    }));
+                  }}
                   list="ll_taka_looms"
                   className="h-8 text-xs font-mono"
                 />
@@ -1292,6 +1464,35 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   />
                 </div>
               </div>
+              <div>
+                <Label className="text-xs">Machine / Loom (Auto-links Loaded Beam)</Label>
+                <Input
+                  value={bulkMachine}
+                  onChange={(e) => setBulkMachine(e.target.value)}
+                  list="ll_bulk_looms"
+                  placeholder="LM-01"
+                  className="h-8 text-xs font-mono"
+                />
+                <datalist id="ll_bulk_looms">
+                  {looms.map((l) => (
+                    <option key={l.id} value={l.code}>
+                      {l.name}
+                    </option>
+                  ))}
+                </datalist>
+                {(() => {
+                  const matched = findActiveBeamForMachine(beams, bulkMachine);
+                  return (
+                    <div
+                      className={`mt-1 text-[11px] font-mono ${matched ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}`}
+                    >
+                      {matched
+                        ? `Linked Beam: ${matched.beamNumber} (${formatNumber(matched.currentMeter)} mtr rem)`
+                        : "Is machine par koi active beam loaded nahi hai"}
+                    </div>
+                  );
+                })()}
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <Button
                   type="button"
@@ -1370,32 +1571,30 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
               </DialogTitle>
             </DialogHeader>
             {(() => {
-              const normalizeMachineDigits = (raw: string): string => {
-                const digits = raw.replace(/\D+/g, "");
-                if (!digits) return "";
-                return digits.replace(/^0+/, "") || "";
-              };
+              const normalizeMachineDigits = (raw?: string): string => normalizeMachineKey(raw);
 
               const scanItemOptions = itemsMaster.filter((m) => m.subType !== "store");
               const selectedScanItem =
                 scanItemOptions.find((m) => m.id === scanSelectedItemId) ?? null;
               const selectedScanItemName = selectedScanItem ? selectedScanItem.name : "";
               const loomDigitOptions = Array.from(
-                new Set(looms.map((l) => normalizeMachineDigits(l.code)).filter(Boolean)),
-              );
+                new Set(
+                  [
+                    ...looms.map((l) => normalizeMachineDigits(l.code)),
+                    ...beams.map((b) => normalizeMachineDigits(b.machineNumber)),
+                  ].filter(Boolean),
+                ),
+              ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
-              const findBestBeamForMachine = (machineNo: string) => {
-                const mDigits = normalizeMachineDigits(machineNo);
-                if (mDigits) {
-                  const matched = beams.find(
-                    (b) =>
-                      normalizeMachineDigits(b.machineNumber || "") === mDigits &&
-                      b.currentMeter > 0,
-                  );
-                  if (matched) return matched.beamNumber;
-                }
-                return scanDefaultBeam;
-              };
+              const findBestBeamForMachine = (machineNo: string): string =>
+                findActiveBeamForMachine(beams, machineNo)?.beamNumber || "";
+
+              const activeMachineBeamPairs = loomDigitOptions
+                .map((mKey) => ({
+                  machineKey: mKey,
+                  beam: findActiveBeamForMachine(beams, mKey),
+                }))
+                .filter((p) => Boolean(p.beam));
 
               const handleScanSlipFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
                 const file = e.target.files?.[0];
@@ -1409,17 +1608,21 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   }
                   const mapped = result.rows.map((r) => {
                     const cleanM = normalizeMachineDigits(r.machineNo || quickScanMachine);
+                    const machineBeam = findBestBeamForMachine(cleanM);
                     return {
                       serialNo: r.serialNo,
                       machineNo: cleanM,
                       meter: r.meter,
                       netWeight: r.netWeight,
-                      beamNo: r.beamNo || findBestBeamForMachine(cleanM),
+                      // Strictly count under the beam loaded on this machine!
+                      beamNo: machineBeam || r.beamNo || "",
                       quality: selectedScanItemName || scanDefaultQuality,
                     };
                   });
                   setScanRows((prev) => [...prev, ...mapped]);
-                  toast.success(`Scanned ${mapped.length} Taka entries`);
+                  toast.success(
+                    `Scanned ${mapped.length} Taka entries (auto-linked machine-wise to loaded beams)`,
+                  );
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : "Failed to scan Taka slip");
                 } finally {
@@ -1436,7 +1639,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     const sNo = parts[0]!;
                     const mNo = normalizeMachineDigits(parts[1]!);
                     const mtr = round2(Number(parts[2]));
-                    const bNo = parts[3] || findBestBeamForMachine(mNo);
+                    const bNo = findBestBeamForMachine(mNo) || parts[3] || "";
                     if (Number.isFinite(mtr) && mtr > 0) {
                       setScanRows((prev) => [
                         ...prev,
@@ -1468,7 +1671,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     machineNo: mNo,
                     meter: mtr,
                     netWeight: 0,
-                    beamNo: quickScanBeam || findBestBeamForMachine(mNo),
+                    beamNo: findBestBeamForMachine(mNo),
                     quality: selectedScanItemName || scanDefaultQuality,
                   },
                 ]);
@@ -1486,27 +1689,50 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
               const beamDeductionSummary = (() => {
                 const map = new Map<
                   string,
-                  { beamNo: string; current: number; less: number; after: number }
+                  {
+                    beamNo: string;
+                    machines: string[];
+                    takaCount: number;
+                    current: number;
+                    less: number;
+                    after: number;
+                  }
                 >();
                 for (const row of scanRows) {
-                  const bNo = row.beamNo.trim();
-                  if (!bNo || row.meter <= 0) continue;
+                  const resolvedBeamNo = row.beamNo.trim() || findBestBeamForMachine(row.machineNo);
+                  if (!resolvedBeamNo || row.meter <= 0) continue;
                   const bm = beams.find(
-                    (b) => b.beamNumber.trim().toLowerCase() === bNo.toLowerCase(),
+                    (b) => b.beamNumber.trim().toLowerCase() === resolvedBeamNo.toLowerCase(),
                   );
                   if (!bm) continue;
+                  const mLabel = normalizeMachineDigits(row.machineNo || bm.machineNumber);
                   const prev = map.get(bm.id) ?? {
                     beamNo: bm.beamNumber,
+                    machines: [],
+                    takaCount: 0,
                     current: bm.currentMeter,
                     less: 0,
                     after: bm.currentMeter,
                   };
+                  if (mLabel && !prev.machines.includes(mLabel)) prev.machines.push(mLabel);
+                  prev.takaCount += 1;
                   prev.less = round2(prev.less + row.meter);
                   prev.after = Math.max(0, round2(prev.current - prev.less));
                   map.set(bm.id, prev);
                 }
-                return [...map.values()];
+                return [...map.values()].sort((a, b) =>
+                  (a.machines[0] || a.beamNo).localeCompare(b.machines[0] || b.beamNo, undefined, {
+                    numeric: true,
+                  }),
+                );
               })();
+
+              const unlinkedScanRows = scanRows.filter(
+                (r) =>
+                  r.serialNo.trim() &&
+                  r.meter > 0 &&
+                  !(r.beamNo.trim() || findBestBeamForMachine(r.machineNo)),
+              );
 
               const handleConfirmScannedTakas = async () => {
                 if (!selectedScanItem) {
@@ -1519,10 +1745,13 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   return;
                 }
                 const commonQuality = selectedScanItem.name;
+                const linkedBeamsSet = new Set<string>();
                 try {
                   const saved = await bulkSaveTakas(
                     valid.map((r) => {
                       const cleanMachine = normalizeMachineDigits(r.machineNo);
+                      const resolvedBeam = r.beamNo.trim() || findBestBeamForMachine(cleanMachine);
+                      if (resolvedBeam) linkedBeamsSet.add(resolvedBeam.toLowerCase());
                       return {
                         takaNumber: r.serialNo.trim(),
                         takaDate: todayISO(),
@@ -1531,7 +1760,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         netWeight: round2(r.netWeight),
                         averageWet: calculateTakaAverageWet(r.netWeight, r.meter),
                         ...(cleanMachine ? { machineNumber: cleanMachine } : {}),
-                        ...(r.beamNo.trim() ? { beamNumber: r.beamNo.trim() } : {}),
+                        ...(resolvedBeam ? { beamNumber: resolvedBeam } : {}),
                         quality: commonQuality,
                         godown: godowns[0]?.name || "Main Godown",
                         details: {
@@ -1544,8 +1773,13 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     }),
                   );
                   toast.success(
-                    `Saved ${saved} Taka(s) as "${commonQuality}" and deducted mtr from linked Beam(s)`,
+                    `Saved ${saved} Taka(s) as "${commonQuality}" — machine-wise counted in ${linkedBeamsSet.size} Beam(s)`,
                   );
+                  if (unlinkedScanRows.length > 0) {
+                    toast.warning(
+                      `${unlinkedScanRows.length} taka(s) saved without beam because no active beam was loaded on their machine.`,
+                    );
+                  }
                   setScanTakaModal(false);
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : "Failed to save scanned Takas");
@@ -1554,7 +1788,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
 
               return (
                 <div className="space-y-4 text-xs">
-                  {/* Document/Camera Scan + Default Beam Controls */}
+                  {/* Document/Camera Scan + Machine-wise Active Beam Map + Item Selector */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-lg border bg-muted/30 p-3">
                     <div>
                       <Label className="text-[11px]">Camera / Slip Photo / PDF Scan</Label>
@@ -1585,29 +1819,28 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                       )}
                     </div>
                     <div>
-                      <Label className="text-[11px]">Default Beam No (For Less mtr)</Label>
-                      <select
-                        value={scanDefaultBeam}
-                        onChange={(e) => {
-                          const nextB = e.target.value;
-                          setScanDefaultBeam(nextB);
-                          setQuickScanBeam(nextB);
-                          if (nextB) {
-                            setScanRows((prev) =>
-                              prev.map((row) => (row.beamNo ? row : { ...row, beamNo: nextB })),
-                            );
-                          }
-                        }}
-                        className="mt-1 h-9 w-full rounded border bg-background px-2 text-xs font-mono"
-                      >
-                        <option value="">-- Auto by Machine / Select --</option>
-                        {beams.map((b) => (
-                          <option key={b.id} value={b.beamNumber}>
-                            {b.beamNumber} · {formatNumber(b.currentMeter)} mtr rem (
-                            {b.machineNumber || "No Loom"})
-                          </option>
-                        ))}
-                      </select>
+                      <Label className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                        Beam Linking Mode (Machine-wise Auto)
+                      </Label>
+                      <div className="mt-1 min-h-[36px] rounded border bg-background px-2 py-1 text-[10px] font-mono leading-relaxed">
+                        {activeMachineBeamPairs.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {activeMachineBeamPairs.map((pair) => (
+                              <span
+                                key={pair.machineKey}
+                                className="rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-1.5 py-0.5 text-emerald-800 dark:text-emerald-300"
+                              >
+                                M{pair.machineKey}&rarr;{pair.beam!.beamNumber}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-amber-700 dark:text-amber-400">
+                            Kisi machine par active beam loaded nahi hai — Beam tab se machine set
+                            karein.
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <div>
                       <Label className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
@@ -1761,13 +1994,14 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                                   placeholder="1"
                                   onChange={(e) => {
                                     const cleanM = normalizeMachineDigits(e.target.value);
+                                    const machineBeam = findBestBeamForMachine(cleanM);
                                     setScanRows((p) =>
                                       p.map((x, i) =>
                                         i === idx
                                           ? {
                                               ...x,
                                               machineNo: cleanM,
-                                              beamNo: x.beamNo || findBestBeamForMachine(cleanM),
+                                              beamNo: machineBeam,
                                             }
                                           : x,
                                       ),
@@ -1849,26 +2083,50 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     </table>
                   </div>
 
-                  {/* Beam Meter Deduction Preview */}
-                  {beamDeductionSummary.length > 0 && (
-                    <div className="rounded-md border bg-muted/20 p-3 space-y-1.5">
+                  {/* Machine-wise Beam Meter Deduction Preview */}
+                  {(beamDeductionSummary.length > 0 || unlinkedScanRows.length > 0) && (
+                    <div className="rounded-md border bg-muted/20 p-3 space-y-2">
                       <div className="text-[11px] font-semibold text-foreground">
-                        Beam mtr Auto-Less Preview
+                        Machine-wise Beam Production &amp; mtr Auto-Less Preview
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {beamDeductionSummary.map((b) => (
-                          <div
-                            key={b.beamNo}
-                            className="flex items-center justify-between rounded border bg-background px-2.5 py-1.5 font-mono text-[11px]"
-                          >
-                            <span className="font-semibold">{b.beamNo}</span>
-                            <span>
-                              {formatNumber(b.current)} mtr &minus; {formatNumber(b.less)} mtr ={" "}
-                              <strong className="text-primary">{formatNumber(b.after)} mtr</strong>
-                            </span>
-                          </div>
-                        ))}
-                      </div>
+                      {beamDeductionSummary.length > 0 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {beamDeductionSummary.map((b) => (
+                            <div
+                              key={b.beamNo}
+                              className="flex flex-wrap items-center justify-between gap-1 rounded border bg-background px-2.5 py-1.5 font-mono text-[11px]"
+                            >
+                              <span className="font-semibold">
+                                {b.machines.length > 0 ? `M${b.machines.join(",M")} → ` : ""}
+                                {b.beamNo}{" "}
+                                <span className="font-normal text-muted-foreground">
+                                  ({b.takaCount} taka)
+                                </span>
+                              </span>
+                              <span>
+                                {formatNumber(b.current)} &minus; {formatNumber(b.less)} ={" "}
+                                <strong className="text-primary">
+                                  {formatNumber(b.after)} mtr
+                                </strong>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {unlinkedScanRows.length > 0 && (
+                        <div className="rounded border border-amber-300 bg-amber-50/70 dark:bg-amber-950/30 dark:border-amber-800 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                          {unlinkedScanRows.length} row(s) par koi active beam nahi mila (machine:{" "}
+                          {Array.from(
+                            new Set(
+                              unlinkedScanRows.map((r) =>
+                                r.machineNo ? `M${r.machineNo}` : "Blank",
+                              ),
+                            ),
+                          ).join(", ")}
+                          ). Beam tab me us machine par beam load karein ya row me manually select
+                          karein.
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -2312,14 +2570,16 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
     .sort((a, b) => b.opDate.localeCompare(a.opDate));
 
   const openNewOp = () => {
+    const defaultMachine = looms[0]?.code || "LM-01";
+    const loadedBeam = findActiveBeamForMachine(beams, defaultMachine);
     const num = `${mode.slice(0, 3).toUpperCase()}-${String(opList.length + 1).padStart(4, "0")}`;
     setOpForm({
       refNumber: num,
       opDate: todayISO(),
       status:
         mode === "quality_control" ? "Approved" : mode === "dispatch" ? "Dispatched" : "Recorded",
-      machine: looms[0]?.code || "LM-01",
-      beamNumber: beams[0]?.beamNumber || "",
+      machine: defaultMachine,
+      beamNumber: loadedBeam?.beamNumber || "",
       operator: "",
       shift: "Day",
       meterProduced: 120,
@@ -2697,17 +2957,40 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   <Label className="text-xs">Loom / Machine</Label>
                   <Input
                     value={String(opForm["machine"] || "")}
-                    onChange={(e) => setOpForm((p) => ({ ...p, machine: e.target.value }))}
+                    onChange={(e) => {
+                      const nextM = e.target.value;
+                      const matched = findActiveBeamForMachine(beams, nextM);
+                      setOpForm((p) => ({
+                        ...p,
+                        machine: nextM,
+                        beamNumber: matched?.beamNumber || "",
+                      }));
+                    }}
+                    list="ll_prod_looms"
                     className="h-8 text-xs font-mono"
                   />
+                  <datalist id="ll_prod_looms">
+                    {looms.map((l) => (
+                      <option key={l.id} value={l.code}>
+                        {l.name}
+                      </option>
+                    ))}
+                  </datalist>
                 </div>
                 <div>
-                  <Label className="text-xs">Beam No</Label>
-                  <Input
+                  <Label className="text-xs">Beam No (Auto by Machine)</Label>
+                  <select
                     value={String(opForm["beamNumber"] || "")}
                     onChange={(e) => setOpForm((p) => ({ ...p, beamNumber: e.target.value }))}
-                    className="h-8 text-xs font-mono"
-                  />
+                    className="h-8 w-full rounded border bg-background px-2 text-xs font-mono"
+                  >
+                    <option value="">-- No Beam --</option>
+                    {beams.map((b) => (
+                      <option key={b.id} value={b.beamNumber}>
+                        {b.beamNumber} ({formatNumber(b.currentMeter)} mtr rem)
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <Label className="text-xs">Produced mtr</Label>

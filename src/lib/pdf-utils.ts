@@ -117,8 +117,23 @@ export function buildChallanPdfFile(
   const tealRgb: [number, number, number] = [15, 118, 110];
   const darkInk: [number, number, number] = [15, 23, 42];
 
-  const entries = (voucher.details["challanEntries"] as ChallanMeterEntry[] | undefined) ?? [];
+  const rawEntries = (voucher.details["challanEntries"] as ChallanMeterEntry[] | undefined) ?? [];
   const lineItems = (voucher.details["items"] as VoucherLineItem[] | undefined) ?? [];
+  const entries: ChallanMeterEntry[] =
+    rawEntries.length > 0
+      ? rawEntries
+      : lineItems
+          .filter((it) => Number(it.meter || it.qty) > 0)
+          .map((it, idx) => ({
+            srl: idx + 1,
+            meter: Number(it.meter || it.qty || 0),
+            ...(it.takaId ? { takaId: it.takaId } : {}),
+            ...(it.takaNumber ? { takaNumber: it.takaNumber } : {}),
+          }));
+  const hasAnyTakaNo = entries.some((e) => Boolean((e.takaNumber || "").trim()));
+  const allHaveTakaNo =
+    entries.length > 0 && entries.every((e) => Boolean((e.takaNumber || "").trim()));
+  const idColHeader = allHaveTakaNo ? "Taka No" : hasAnyTakaNo ? "Tk/Srl" : "Srl";
   const quality = String(voucher.details["quality"] || lineItems[0]?.quality || "");
   const agent = String(voucher.details["agent"] || voucher.details["salesperson"] || "");
   const lotNo = String(voucher.details["lotNo"] || "");
@@ -285,7 +300,7 @@ export function buildChallanPdfFile(
     // 6-Column Taka Meter Grid (Headers Bold & Coloured, Meters Regular Normal Dark Ink)
     const gridY = qualY + qualH;
     const pairW = width / 6;
-    const srlW = pairW * 0.34;
+    const srlW = hasAnyTakaNo ? pairW * 0.48 : pairW * 0.34;
     const hdrH = 4.6;
     const rowH = Math.min(4.6, 56 / rowCount);
     const totalRowH = 4.8;
@@ -310,9 +325,10 @@ export function buildChallanPdfFile(
       doc.line(cx + srlW, gridY, cx + srlW, gridY + gridH);
 
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(7.2);
+      doc.setFontSize(hasAnyTakaNo ? 6.4 : 7.2);
       doc.setTextColor(...accentRgb);
-      doc.text("Srl", cx + srlW / 2, gridY + 3.3, { align: "center" });
+      doc.text(idColHeader, cx + srlW / 2, gridY + 3.3, { align: "center" });
+      doc.setFontSize(7.2);
       doc.text("mtr", cx + srlW + (pairW - srlW) - 1.5, gridY + 3.3, { align: "right" });
     }
 
@@ -330,7 +346,10 @@ export function buildChallanPdfFile(
         const entry = cols[c]?.[rIdx];
         if (!entry) continue;
         const cx = left + c * pairW;
-        doc.text(String(entry.srl), cx + srlW / 2, ry - 1, { align: "center" });
+        const idText = (entry.takaNumber || "").trim() || String(entry.srl);
+        doc.setFontSize(idText.length > 7 ? 5.8 : idText.length > 5 ? 6.4 : 7.2);
+        doc.text(idText, cx + srlW / 2, ry - 1, { align: "center", maxWidth: srlW - 1 });
+        doc.setFontSize(7.2);
         doc.text(entry.meter.toFixed(2), cx + pairW - 1.5, ry - 1, { align: "right" });
       }
     }
