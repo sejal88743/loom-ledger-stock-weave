@@ -15,14 +15,36 @@ import {
   calculateTakaAverageWet,
   computeBeamMeterAfterTakaChange,
   DEFAULT_APP_PREFERENCES,
+  isMeterUnit,
   mergeAppPreferences,
   round2,
 } from "@/lib/erp-math";
 import { SAMPLE_MASTERS } from "@/lib/sample-seed";
+import {
+  findOrCreateUserWorkspace,
+  getSupabaseClient,
+  isSupabaseConfigured,
+  loadWorkspaceBundle,
+  mapBeamRow,
+  mapCompanyRow,
+  mapLedgerEntryRow,
+  mapMasterRow,
+  mapOperationRow,
+  mapStaffRow,
+  mapStockLedgerRow,
+  mapTakaRow,
+  mapVoucherRow,
+  mapWorkspaceRow,
+  pushFullWorkspaceBundle,
+  subscribeWorkspaceRealtime,
+  syncStateDiffToSupabase,
+  type SupabaseRealtimePayload,
+} from "@/lib/supabase-sync";
 import type {
   AppPreferences,
   BeamRecord,
   ChallanMeterEntry,
+  CompanyProfile,
   LedgerEntry,
   MasterRecord,
   OperationRecord,
@@ -37,6 +59,7 @@ import type {
 const STORAGE_KEY = "loomledger_local_db_v1";
 const LOCAL_WORKSPACE_ID = "ws_local_main";
 const LOCAL_OWNER_ID = "local_owner";
+const DEFAULT_COMPANY_ID = "comp_main";
 
 export function makeSafeId(prefix: string): string {
   const cleanPrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 24);
@@ -56,6 +79,8 @@ export function todayISO(): string {
 
 interface LocalDBState {
   workspace: Workspace;
+  companies: CompanyProfile[];
+  activeCompanyId: string;
   staff: StaffMember[];
   masters: MasterRecord[];
   vouchers: VoucherRecord[];
@@ -64,6 +89,29 @@ interface LocalDBState {
   stockLedger: StockLedgerEntry[];
   ledgerEntries: LedgerEntry[];
   operations: OperationRecord[];
+}
+
+function createCompanyFromWorkspace(ws: Workspace, id = DEFAULT_COMPANY_ID): CompanyProfile {
+  const nowIso = new Date().toISOString();
+  return {
+    id,
+    companyName: ws.companyName || "LoomLedger Textile Mills",
+    gstin: ws.gstin || "",
+    state: ws.state || "Gujarat",
+    stateCode: ws.stateCode || "24",
+    address: ws.address || "",
+    phone: ws.phone || "",
+    email: ws.email || "",
+    financialYear: ws.financialYear || "2026-2027",
+    bankName: ws.bankName || "",
+    bankAccountNo: ws.bankAccountNo || "",
+    bankIfsc: ws.bankIfsc || "",
+    invoiceTerms:
+      ws.invoiceTerms ||
+      "Subject to local jurisdiction. Interest @1.5% per month (18% p.a.) after due date.",
+    createdAt: ws.createdAt ?? nowIso,
+    updatedAt: ws.updatedAt ?? nowIso,
+  };
 }
 
 function createDefaultWorkspace(): Workspace {
@@ -93,8 +141,11 @@ function createDefaultWorkspace(): Workspace {
 }
 
 function createInitialLocalState(): LocalDBState {
+  const ws = createDefaultWorkspace();
   return {
-    workspace: createDefaultWorkspace(),
+    workspace: ws,
+    companies: [createCompanyFromWorkspace(ws, DEFAULT_COMPANY_ID)],
+    activeCompanyId: DEFAULT_COMPANY_ID,
     staff: [],
     masters: [],
     vouchers: [],
@@ -112,10 +163,22 @@ function loadLocalState(): LocalDBState {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return createInitialLocalState();
     const parsed = JSON.parse(raw) as Partial<LocalDBState>;
+    const workspace = parsed.workspace
+      ? { ...createDefaultWorkspace(), ...parsed.workspace }
+      : createDefaultWorkspace();
+    const companies =
+      Array.isArray(parsed.companies) && parsed.companies.length > 0
+        ? parsed.companies
+        : [createCompanyFromWorkspace(workspace, DEFAULT_COMPANY_ID)];
+    const activeCompanyId =
+      typeof parsed.activeCompanyId === "string" &&
+      companies.some((c) => c.id === parsed.activeCompanyId)
+        ? parsed.activeCompanyId
+        : companies[0]!.id;
     return {
-      workspace: parsed.workspace
-        ? { ...createDefaultWorkspace(), ...parsed.workspace }
-        : createDefaultWorkspace(),
+      workspace,
+      companies,
+      activeCompanyId,
       staff: Array.isArray(parsed.staff) ? parsed.staff : [],
       masters: Array.isArray(parsed.masters) ? parsed.masters : [],
       vouchers: Array.isArray(parsed.vouchers) ? parsed.vouchers : [],
@@ -166,14 +229,40 @@ interface SaveVoucherInput {
 
 interface ERPContextValue {
   workspace: Workspace | null;
+  companies: CompanyProfile[];
+  activeCompanyId: string;
+  activeCompany: CompanyProfile;
+  switchCompany: (companyId: string) => void;
+  saveCompany: (
+    data: Omit<CompanyProfile, "id" | "createdAt" | "updatedAt"> & { id?: string },
+    switchToNew?: boolean,
+  ) => Promise<string>;
+  deleteCompany: (companyId: string) => Promise<void>;
+  cloudSync: {
+    configured: boolean;
+    connected: boolean;
+    realtimeLive: boolean;
+    syncing: boolean;
+    userEmail: string | null;
+    workspaceId: string | null;
+    lastSyncedAt: string | null;
+    error: string | null;
+  };
+  signInSupabase: (email: string, password: string) => Promise<void>;
+  signUpSupabase: (email: string, password: string) => Promise<void>;
+  signOutSupabase: () => Promise<void>;
+  syncNowWithSupabase: () => Promise<void>;
+  pushLocalToSupabase: () => Promise<void>;
   loading: boolean;
   staff: StaffMember[];
   masters: MasterRecord[];
   vouchers: VoucherRecord[];
+  allVouchers: VoucherRecord[];
   beams: BeamRecord[];
   takas: TakaRecord[];
   stockLedger: StockLedgerEntry[];
   ledgerEntries: LedgerEntry[];
+  allLedgerEntries: LedgerEntry[];
   operations: OperationRecord[];
   itemStockMap: Map<string, number>;
   appPrefs: AppPreferences;
@@ -266,36 +355,539 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [state, setState] = useState<LocalDBState>(() => createInitialLocalState());
   const [loading, setLoading] = useState(true);
   const hydratedRef = useRef(false);
+  const stateRef = useRef<LocalDBState>(state);
+  const cloudMetaRef = useRef<{ workspaceId: string; ownerId: string; connected: boolean }>({
+    workspaceId: LOCAL_WORKSPACE_ID,
+    ownerId: LOCAL_OWNER_ID,
+    connected: false,
+  });
+  const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const realtimeChannelRef = useRef<ReturnType<typeof subscribeWorkspaceRealtime>>(null);
+
+  const [cloudSync, setCloudSync] = useState<ERPContextValue["cloudSync"]>(() => ({
+    configured: isSupabaseConfigured(),
+    connected: false,
+    realtimeLive: false,
+    syncing: false,
+    userEmail: null,
+    workspaceId: null,
+    lastSyncedAt: null,
+    error: null,
+  }));
 
   useEffect(() => {
-    const loaded = loadLocalState();
-    setState(loaded);
-    hydratedRef.current = true;
-    setLoading(false);
-  }, []);
+    stateRef.current = state;
+  }, [state]);
 
-  const commit = useCallback((updater: (prev: LocalDBState) => LocalDBState) => {
+  const applyRemoteRealtimeEvent = useCallback((payload: SupabaseRealtimePayload) => {
     setState((prev) => {
-      const next = updater(prev);
-      if (hydratedRef.current) {
+      let next: LocalDBState = prev;
+      const { table, eventType, newRow, oldRow } = payload;
+
+      const upsertById = <T extends { id: string }>(arr: T[], rec: T): T[] => {
+        const idx = arr.findIndex((x) => x.id === rec.id);
+        if (idx === -1) return [rec, ...arr];
+        const copy = [...arr];
+        copy[idx] = rec;
+        return copy;
+      };
+
+      if (table === "workspaces" && newRow && eventType !== "DELETE") {
+        const mapped = mapWorkspaceRow(newRow);
+        const validActive = prev.companies.some((c) => c.id === mapped.activeCompanyId)
+          ? mapped.activeCompanyId
+          : prev.activeCompanyId;
+        next = { ...prev, workspace: mapped.workspace, activeCompanyId: validActive };
+      } else if (table === "companies") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          const delId = String(oldRow["id"]);
+          const filtered = prev.companies.filter((c) => c.id !== delId);
+          if (filtered.length > 0) {
+            next = {
+              ...prev,
+              companies: filtered,
+              activeCompanyId:
+                prev.activeCompanyId === delId ? filtered[0]!.id : prev.activeCompanyId,
+            };
+          }
+        } else if (newRow) {
+          next = { ...prev, companies: upsertById(prev.companies, mapCompanyRow(newRow)) };
+        }
+      } else if (table === "staff_members") {
+        if (eventType === "DELETE" && oldRow?.["uid"]) {
+          const delUid = String(oldRow["uid"]);
+          next = { ...prev, staff: prev.staff.filter((s) => s.uid !== delUid) };
+        } else if (newRow) {
+          const rec = mapStaffRow(newRow);
+          const idx = prev.staff.findIndex((s) => s.uid === rec.uid);
+          const nextStaff =
+            idx === -1 ? [...prev.staff, rec] : prev.staff.map((s, i) => (i === idx ? rec : s));
+          next = { ...prev, staff: nextStaff };
+        }
+      } else if (table === "masters") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          next = { ...prev, masters: prev.masters.filter((m) => m.id !== String(oldRow["id"])) };
+        } else if (newRow) {
+          next = { ...prev, masters: upsertById(prev.masters, mapMasterRow(newRow)) };
+        }
+      } else if (table === "vouchers") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          next = { ...prev, vouchers: prev.vouchers.filter((v) => v.id !== String(oldRow["id"])) };
+        } else if (newRow) {
+          next = { ...prev, vouchers: upsertById(prev.vouchers, mapVoucherRow(newRow)) };
+        }
+      } else if (table === "beams") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          next = { ...prev, beams: prev.beams.filter((b) => b.id !== String(oldRow["id"])) };
+        } else if (newRow) {
+          next = { ...prev, beams: upsertById(prev.beams, mapBeamRow(newRow)) };
+        }
+      } else if (table === "takas") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          next = { ...prev, takas: prev.takas.filter((t) => t.id !== String(oldRow["id"])) };
+        } else if (newRow) {
+          next = { ...prev, takas: upsertById(prev.takas, mapTakaRow(newRow)) };
+        }
+      } else if (table === "stock_ledger") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          next = {
+            ...prev,
+            stockLedger: prev.stockLedger.filter((s) => s.id !== String(oldRow["id"])),
+          };
+        } else if (newRow) {
+          next = {
+            ...prev,
+            stockLedger: upsertById(prev.stockLedger, mapStockLedgerRow(newRow)),
+          };
+        }
+      } else if (table === "ledger_entries") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          next = {
+            ...prev,
+            ledgerEntries: prev.ledgerEntries.filter((l) => l.id !== String(oldRow["id"])),
+          };
+        } else if (newRow) {
+          next = {
+            ...prev,
+            ledgerEntries: upsertById(prev.ledgerEntries, mapLedgerEntryRow(newRow)),
+          };
+        }
+      } else if (table === "operations") {
+        if (eventType === "DELETE" && oldRow?.["id"]) {
+          next = {
+            ...prev,
+            operations: prev.operations.filter((o) => o.id !== String(oldRow["id"])),
+          };
+        } else if (newRow) {
+          next = { ...prev, operations: upsertById(prev.operations, mapOperationRow(newRow)) };
+        }
+      }
+
+      if (next !== prev) {
+        stateRef.current = next;
         persistLocalState(next);
       }
       return next;
     });
+    setCloudSync((prev) => ({ ...prev, lastSyncedAt: new Date().toISOString() }));
+  }, []);
+
+  const connectSupabaseSession = useCallback(
+    async (userId: string, userEmail: string | null) => {
+      const supabase = getSupabaseClient();
+      if (!supabase) return;
+      setCloudSync((prev) => ({
+        ...prev,
+        configured: true,
+        syncing: true,
+        userEmail,
+        error: null,
+      }));
+      try {
+        const wsMeta = await findOrCreateUserWorkspace(userId, userEmail ?? "", stateRef.current);
+        cloudMetaRef.current = {
+          workspaceId: wsMeta.workspaceId,
+          ownerId: wsMeta.ownerId,
+          connected: true,
+        };
+
+        if (wsMeta.isNew) {
+          await pushFullWorkspaceBundle(stateRef.current, wsMeta.workspaceId, wsMeta.ownerId);
+        } else {
+          const remote = await loadWorkspaceBundle(wsMeta.workspaceId);
+          if (remote) {
+            stateRef.current = remote;
+            setState(remote);
+            persistLocalState(remote);
+          }
+        }
+
+        if (realtimeChannelRef.current) {
+          await supabase.removeChannel(realtimeChannelRef.current);
+          realtimeChannelRef.current = null;
+        }
+        realtimeChannelRef.current = subscribeWorkspaceRealtime(
+          wsMeta.workspaceId,
+          applyRemoteRealtimeEvent,
+          (status) => {
+            setCloudSync((prev) => ({
+              ...prev,
+              realtimeLive: status === "SUBSCRIBED",
+            }));
+          },
+        );
+
+        setCloudSync((prev) => ({
+          ...prev,
+          connected: true,
+          syncing: false,
+          userEmail,
+          workspaceId: wsMeta.workspaceId,
+          lastSyncedAt: new Date().toISOString(),
+          error: null,
+        }));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to connect to Supabase";
+        cloudMetaRef.current = { ...cloudMetaRef.current, connected: false };
+        setCloudSync((prev) => ({
+          ...prev,
+          connected: false,
+          realtimeLive: false,
+          syncing: false,
+          error: msg,
+        }));
+      }
+    },
+    [applyRemoteRealtimeEvent],
+  );
+
+  useEffect(() => {
+    const loaded = loadLocalState();
+    stateRef.current = loaded;
+    setState(loaded);
+    hydratedRef.current = true;
+    setLoading(false);
+
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    let active = true;
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      const user = data.session?.user;
+      if (user) {
+        void connectSupabaseSession(user.id, user.email ?? null);
+      }
+    });
+
+    const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      if (event === "SIGNED_IN" && session?.user) {
+        void connectSupabaseSession(session.user.id, session.user.email ?? null);
+      } else if (event === "SIGNED_OUT") {
+        cloudMetaRef.current = {
+          workspaceId: LOCAL_WORKSPACE_ID,
+          ownerId: LOCAL_OWNER_ID,
+          connected: false,
+        };
+        if (realtimeChannelRef.current) {
+          void supabase.removeChannel(realtimeChannelRef.current);
+          realtimeChannelRef.current = null;
+        }
+        setCloudSync((prev) => ({
+          ...prev,
+          connected: false,
+          realtimeLive: false,
+          userEmail: null,
+          workspaceId: null,
+          error: null,
+        }));
+      }
+    });
+
+    return () => {
+      active = false;
+      authSub.subscription.unsubscribe();
+      if (realtimeChannelRef.current) {
+        void supabase.removeChannel(realtimeChannelRef.current);
+        realtimeChannelRef.current = null;
+      }
+    };
+  }, [connectSupabaseSession]);
+
+  const signInSupabase = useCallback(async (email: string, password: string) => {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      throw new Error("Supabase env vars are not configured yet.");
+    }
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    if (error) throw error;
+    toast.success("Signed in to Supabase");
+  }, []);
+
+  const signUpSupabase = useCallback(async (email: string, password: string) => {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      throw new Error("Supabase env vars are not configured yet.");
+    }
+    const { data, error } = await supabase.auth.signUp({ email: email.trim(), password });
+    if (error) throw error;
+    if (data.session) {
+      toast.success("Account created & connected to Supabase");
+    } else {
+      toast.success("Check your email to confirm your Supabase account");
+    }
+  }, []);
+
+  const signOutSupabase = useCallback(async () => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    await supabase.auth.signOut();
+    toast.success("Signed out — working from local cache");
+  }, []);
+
+  const syncNowWithSupabase = useCallback(async () => {
+    if (!cloudMetaRef.current.connected) {
+      throw new Error("Not signed in to Supabase.");
+    }
+    setCloudSync((prev) => ({ ...prev, syncing: true, error: null }));
+    try {
+      const remote = await loadWorkspaceBundle(cloudMetaRef.current.workspaceId);
+      if (remote) {
+        stateRef.current = remote;
+        setState(remote);
+        persistLocalState(remote);
+      }
+      setCloudSync((prev) => ({
+        ...prev,
+        syncing: false,
+        lastSyncedAt: new Date().toISOString(),
+        error: null,
+      }));
+      toast.success("Synced latest data from Supabase");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Sync failed";
+      setCloudSync((prev) => ({ ...prev, syncing: false, error: msg }));
+      toast.error(msg);
+    }
+  }, []);
+
+  const pushLocalToSupabase = useCallback(async () => {
+    if (!cloudMetaRef.current.connected) {
+      throw new Error("Not signed in to Supabase.");
+    }
+    setCloudSync((prev) => ({ ...prev, syncing: true, error: null }));
+    try {
+      await pushFullWorkspaceBundle(
+        stateRef.current,
+        cloudMetaRef.current.workspaceId,
+        cloudMetaRef.current.ownerId,
+      );
+      setCloudSync((prev) => ({
+        ...prev,
+        syncing: false,
+        lastSyncedAt: new Date().toISOString(),
+        error: null,
+      }));
+      toast.success("Uploaded all local data to Supabase");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Upload failed";
+      setCloudSync((prev) => ({ ...prev, syncing: false, error: msg }));
+      toast.error(msg);
+    }
+  }, []);
+
+  const commit = useCallback((updater: (prev: LocalDBState) => LocalDBState) => {
+    const prev = stateRef.current;
+    const next = updater(prev);
+    stateRef.current = next;
+    setState(next);
+    if (hydratedRef.current) {
+      persistLocalState(next);
+      if (cloudMetaRef.current.connected) {
+        const wsId = cloudMetaRef.current.workspaceId;
+        const ownerId = cloudMetaRef.current.ownerId;
+        setCloudSync((c) => ({ ...c, syncing: true, error: null }));
+        syncQueueRef.current = syncQueueRef.current
+          .then(() => syncStateDiffToSupabase(prev, next, wsId, ownerId))
+          .then(() => {
+            setCloudSync((c) => ({
+              ...c,
+              syncing: false,
+              lastSyncedAt: new Date().toISOString(),
+              error: null,
+            }));
+          })
+          .catch((err) => {
+            const msg = err instanceof Error ? err.message : "Supabase sync error";
+            console.warn("Supabase diff sync failed:", msg);
+            setCloudSync((c) => ({ ...c, syncing: false, error: msg }));
+          });
+      }
+    }
   }, []);
 
   const {
-    workspace,
+    workspace: baseWorkspace,
+    companies,
+    activeCompanyId,
     staff,
     masters,
-    vouchers,
+    vouchers: allVouchers,
     beams,
     takas,
     stockLedger,
-    ledgerEntries,
+    ledgerEntries: allLedgerEntries,
     operations,
   } = state;
-  const workspaceId = workspace.id || LOCAL_WORKSPACE_ID;
+  const defaultCompanyId = companies[0]?.id ?? DEFAULT_COMPANY_ID;
+  const activeCompany = useMemo<CompanyProfile>(
+    () =>
+      companies.find((c) => c.id === activeCompanyId) ??
+      companies[0] ??
+      createCompanyFromWorkspace(baseWorkspace, DEFAULT_COMPANY_ID),
+    [activeCompanyId, baseWorkspace, companies],
+  );
+  const workspace = useMemo<Workspace>(
+    () => ({
+      ...baseWorkspace,
+      companyName: activeCompany.companyName,
+      gstin: activeCompany.gstin ?? "",
+      state: activeCompany.state ?? "Gujarat",
+      stateCode: activeCompany.stateCode ?? "24",
+      address: activeCompany.address ?? "",
+      phone: activeCompany.phone ?? "",
+      email: activeCompany.email ?? "",
+      financialYear: activeCompany.financialYear ?? "2026-2027",
+      bankName: activeCompany.bankName ?? "",
+      bankAccountNo: activeCompany.bankAccountNo ?? "",
+      bankIfsc: activeCompany.bankIfsc ?? "",
+      invoiceTerms:
+        activeCompany.invoiceTerms ??
+        "Subject to local jurisdiction. Interest @1.5% per month (18% p.a.) after due date.",
+    }),
+    [activeCompany, baseWorkspace],
+  );
+  const workspaceId = baseWorkspace.id || LOCAL_WORKSPACE_ID;
+
+  // Strictly separate Sales, Purchase, Receipt, Payment, Challans, Returns & Accounting Ledger per company
+  // Stock (stockLedger, itemStockMap) & Production (beams, takas, operations) stay ONE shared pool across all companies.
+  const vouchers = useMemo(
+    () => allVouchers.filter((v) => (v.companyId || defaultCompanyId) === activeCompany.id),
+    [activeCompany.id, allVouchers, defaultCompanyId],
+  );
+  const ledgerEntries = useMemo(
+    () => allLedgerEntries.filter((l) => (l.companyId || defaultCompanyId) === activeCompany.id),
+    [activeCompany.id, allLedgerEntries, defaultCompanyId],
+  );
+
+  const switchCompany = useCallback(
+    (companyId: string) => {
+      const target = companies.find((c) => c.id === companyId);
+      if (!target) return;
+      commit((prev) => ({
+        ...prev,
+        activeCompanyId: companyId,
+      }));
+      toast.success(`Switched to ${target.companyName}`);
+    },
+    [commit, companies],
+  );
+
+  const saveCompany: ERPContextValue["saveCompany"] = useCallback(
+    async (data, switchToNew = true) => {
+      const cleanName = data.companyName.trim();
+      if (!cleanName) throw new Error("Company name is required.");
+      const id = data.id || makeSafeId("comp");
+      const nowIso = new Date().toISOString();
+      let created = false;
+      commit((prev) => {
+        const existing = prev.companies.find((c) => c.id === id);
+        created = !existing;
+        const record: CompanyProfile = {
+          id,
+          companyName: cleanName.slice(0, 160),
+          ...(data.shortName?.trim() ? { shortName: data.shortName.trim().slice(0, 24) } : {}),
+          gstin: (data.gstin ?? "").trim().toUpperCase().slice(0, 15),
+          state: (data.state ?? "Gujarat").trim().slice(0, 80),
+          stateCode: (data.stateCode ?? "24").trim().slice(0, 4),
+          address: (data.address ?? "").trim().slice(0, 400),
+          phone: (data.phone ?? "").trim().slice(0, 30),
+          email: (data.email ?? "").trim().slice(0, 160),
+          financialYear: (data.financialYear ?? "2026-2027").trim().slice(0, 20),
+          bankName: (data.bankName ?? "").trim().slice(0, 120),
+          bankAccountNo: (data.bankAccountNo ?? "").trim().slice(0, 40),
+          bankIfsc: (data.bankIfsc ?? "").trim().toUpperCase().slice(0, 20),
+          invoiceTerms: (
+            data.invoiceTerms ??
+            "Subject to local jurisdiction. Interest @1.5% per month (18% p.a.) after due date."
+          )
+            .trim()
+            .slice(0, 1000),
+          createdAt: existing?.createdAt ?? nowIso,
+          updatedAt: nowIso,
+        };
+        const nextCompanies = existing
+          ? prev.companies.map((c) => (c.id === id ? record : c))
+          : [...prev.companies, record];
+        return {
+          ...prev,
+          companies: nextCompanies,
+          activeCompanyId: created && switchToNew ? id : prev.activeCompanyId,
+          operations: [
+            makeAuditOp(
+              existing ? "COMPANY_UPDATE" : "COMPANY_CREATE",
+              `Company: ${record.companyName}`,
+              workspaceId,
+            ),
+            ...prev.operations,
+          ].slice(0, 500),
+        };
+      });
+      toast.success(created ? `Company "${cleanName}" added` : `Company "${cleanName}" updated`);
+      return id;
+    },
+    [commit, workspaceId],
+  );
+
+  const deleteCompany = useCallback(
+    async (companyId: string) => {
+      if (companies.length <= 1) {
+        throw new Error("At least one company must remain active.");
+      }
+      const linkedVouchers = allVouchers.filter(
+        (v) => (v.companyId || defaultCompanyId) === companyId,
+      ).length;
+      if (linkedVouchers > 0) {
+        throw new Error(
+          `Cannot delete company with ${linkedVouchers} linked voucher(s). Remove or cancel them first.`,
+        );
+      }
+      const target = companies.find((c) => c.id === companyId);
+      commit((prev) => {
+        const nextCompanies = prev.companies.filter((c) => c.id !== companyId);
+        const nextActive =
+          prev.activeCompanyId === companyId
+            ? (nextCompanies[0]?.id ?? DEFAULT_COMPANY_ID)
+            : prev.activeCompanyId;
+        return {
+          ...prev,
+          companies: nextCompanies,
+          activeCompanyId: nextActive,
+          operations: [
+            makeAuditOp(
+              "COMPANY_DELETE",
+              `Deleted company ${target?.companyName || companyId}`,
+              workspaceId,
+            ),
+            ...prev.operations,
+          ].slice(0, 500),
+        };
+      });
+      toast.success(`Deleted company ${target?.companyName || ""}`);
+    },
+    [allVouchers, commit, companies, defaultCompanyId, workspaceId],
+  );
 
   const itemStockMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -459,7 +1051,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         for (const it of items) {
           if (!it.itemId) continue;
           const reqQty = Number(
-            it.meter > 0 && it.unit === "Meter" ? it.meter : it.qty || it.meter || it.weight || 0,
+            it.meter > 0 && isMeterUnit(it.unit) ? it.meter : it.qty || it.meter || it.weight || 0,
           );
           const avail = itemStockMap.get(it.itemId) ?? 0;
           if (reqQty > avail + 0.001) {
@@ -482,6 +1074,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         id,
         workspaceId,
         ownerId: existingV?.ownerId ?? LOCAL_OWNER_ID,
+        companyId: existingV?.companyId ?? activeCompany.id,
         voucherType: input.voucherType,
         voucherNumber: input.voucherNumber.trim().slice(0, 64),
         voucherDate: input.voucherDate,
@@ -496,18 +1089,28 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedAt: nowIso,
       };
 
+      const activeCid = voucherDoc.companyId || activeCompany.id;
+
       const stockRows: StockLedgerEntry[] = buildStockLedgerMovements({
         workspaceId,
         ownerId: LOCAL_OWNER_ID,
         voucher: voucherDoc,
         items,
-      }).map((sl) => ({ ...sl, createdAt: nowIso }));
+      }).map((sl) => ({
+        ...sl,
+        details: {
+          ...sl.details,
+          companyId: activeCid,
+          companyName: activeCompany.companyName,
+        },
+        createdAt: nowIso,
+      }));
 
       const acctRows: LedgerEntry[] = buildDoubleEntryPostings({
         workspaceId,
         ownerId: LOCAL_OWNER_ID,
         voucher: voucherDoc,
-      }).map((le) => ({ ...le, createdAt: nowIso }));
+      }).map((le) => ({ ...le, companyId: activeCid, createdAt: nowIso }));
 
       commit((prev) => {
         let nextVouchers = existingV
@@ -757,7 +1360,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 netWeight: itemWeight,
                 godown: voucherGodown,
                 details: sanitizeDetails({
-                  beamQuality: it.quality || it.itemName || "",
+                  beamQuality: it.quality || "",
                   yarnType: it.category || "Beam Stock",
                   yarnCount: it.design || "",
                   supplierName: input.partyName || "",
@@ -783,8 +1386,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   godown: voucherGodown,
                   details: sanitizeDetails({
                     ...existingBeam.details,
-                    beamQuality:
-                      it.quality || it.itemName || existingBeam.details?.["beamQuality"] || "",
+                    beamQuality: it.quality || existingBeam.details?.["beamQuality"] || "",
                     supplierName: input.partyName || "",
                     purchaseVoucherNo: input.voucherNumber.trim(),
                   }),
@@ -816,6 +1418,8 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return id;
     },
     [
+      activeCompany.companyName,
+      activeCompany.id,
       appPrefs.autoBeamFromPurchase,
       appPrefs.autoMarkTakaDeliveredOnChallan,
       appPrefs.requireChallanForSales,
@@ -914,7 +1518,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           workspaceId,
           ownerId: LOCAL_OWNER_ID,
           voucher: updatedVoucher,
-        }).map((le) => ({ ...le, createdAt: nowIso }));
+        }).map((le) => ({
+          ...le,
+          companyId: updatedVoucher.companyId ?? activeCompany.id,
+          createdAt: nowIso,
+        }));
 
         const linkedIds = Array.isArray(target.details["adjustedInvoiceIds"])
           ? (target.details["adjustedInvoiceIds"] as string[])
@@ -960,7 +1568,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       });
     },
-    [commit, workspaceId],
+    [activeCompany.id, commit, workspaceId],
   );
 
   const saveBeam: ERPContextValue["saveBeam"] = useCallback(
@@ -1309,18 +1917,40 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateWorkspaceSettings = useCallback(
     async (patch: Partial<Workspace>) => {
       const nowIso = new Date().toISOString();
-      commit((prev) => ({
-        ...prev,
-        workspace: {
-          ...prev.workspace,
-          ...patch,
-          updatedAt: nowIso,
-        },
-        operations: [
-          makeAuditOp("SETTINGS_UPDATE", "Updated company/ERP settings", workspaceId),
-          ...prev.operations,
-        ].slice(0, 500),
-      }));
+      commit((prev) => {
+        const nextCompanies = prev.companies.map((c) => {
+          if (c.id !== prev.activeCompanyId) return c;
+          return {
+            ...c,
+            ...(patch.companyName !== undefined ? { companyName: patch.companyName } : {}),
+            ...(patch.gstin !== undefined ? { gstin: patch.gstin } : {}),
+            ...(patch.state !== undefined ? { state: patch.state } : {}),
+            ...(patch.stateCode !== undefined ? { stateCode: patch.stateCode } : {}),
+            ...(patch.address !== undefined ? { address: patch.address } : {}),
+            ...(patch.phone !== undefined ? { phone: patch.phone } : {}),
+            ...(patch.email !== undefined ? { email: patch.email } : {}),
+            ...(patch.financialYear !== undefined ? { financialYear: patch.financialYear } : {}),
+            ...(patch.bankName !== undefined ? { bankName: patch.bankName } : {}),
+            ...(patch.bankAccountNo !== undefined ? { bankAccountNo: patch.bankAccountNo } : {}),
+            ...(patch.bankIfsc !== undefined ? { bankIfsc: patch.bankIfsc } : {}),
+            ...(patch.invoiceTerms !== undefined ? { invoiceTerms: patch.invoiceTerms } : {}),
+            updatedAt: nowIso,
+          };
+        });
+        return {
+          ...prev,
+          workspace: {
+            ...prev.workspace,
+            ...patch,
+            updatedAt: nowIso,
+          },
+          companies: nextCompanies,
+          operations: [
+            makeAuditOp("SETTINGS_UPDATE", "Updated company/ERP settings", workspaceId),
+            ...prev.operations,
+          ].slice(0, 500),
+        };
+      });
       toast.success("Workspace settings updated");
     },
     [commit, workspaceId],
@@ -1566,14 +2196,28 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const value: ERPContextValue = {
     workspace,
+    companies,
+    activeCompanyId: activeCompany.id,
+    activeCompany,
+    switchCompany,
+    saveCompany,
+    deleteCompany,
+    cloudSync,
+    signInSupabase,
+    signUpSupabase,
+    signOutSupabase,
+    syncNowWithSupabase,
+    pushLocalToSupabase,
     loading,
     staff,
     masters,
     vouchers,
+    allVouchers,
     beams,
     takas,
     stockLedger,
     ledgerEntries,
+    allLedgerEntries,
     operations,
     itemStockMap,
     appPrefs,

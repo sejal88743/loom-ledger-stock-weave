@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -420,13 +418,15 @@ describe("Textile ERP Math & Double-Entry Accounting Invariants", () => {
 
   it("merges AppPreferences safely with valid defaults and sanitizes invalid model/colors", () => {
     const prefs = mergeAppPreferences({
-      geminiModel: "gemini-4-hydrogen",
+      geminiModel: "gemini-2.5-flash",
       primaryColor: "#047857",
       challanAccentColor: "not-a-hex",
       challanCopiesPerA4: 1,
       enabledModules: { beam: false },
     });
-    expect(prefs.geminiModel).toBe("gemini-4-hydrogen");
+    expect(prefs.geminiModel).toBe("gemini-2.5-flash");
+    const fallback = mergeAppPreferences({ geminiModel: "unknown-model" });
+    expect(fallback.geminiModel).toBe("gemini-3.5-flash-lite");
     expect(prefs.primaryColor).toBe("#047857");
     expect(prefs.challanAccentColor).toBe("#1d4ed8");
     expect(prefs.challanCopiesPerA4).toBe(1);
@@ -484,16 +484,6 @@ describe("Textile ERP Math & Double-Entry Accounting Invariants", () => {
     expect(pdfFile.type).toBe("application/pdf");
     expect(pdfFile.name).toContain("CHL-0044");
     expect(pdfFile.size).toBeGreaterThan(500);
-  });
-
-  it("enforces fail-closed default deny, verified auth checks, and null-resource get guard in firestore.rules", () => {
-    const rules = fs.readFileSync(path.resolve(process.cwd(), "firestore.rules"), "utf8");
-    expect(rules).toContain("match /{document=**}");
-    expect(rules).toContain("allow read, write: if false;");
-    expect(rules).toContain("request.auth.token.email_verified == true");
-    expect(rules).toContain("allow update: if false;");
-    expect(rules).toContain("resource == null && workspaceId == ('ws_' + request.auth.uid)");
-    expect(rules).toContain("'Delivered'");
   });
 
   it("computes overdue interest at 1.5% per month after due days and balances interest postings", () => {

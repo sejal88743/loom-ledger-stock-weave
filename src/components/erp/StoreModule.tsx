@@ -36,14 +36,14 @@ const STORE_CATEGORIES = [
 
 const STORE_UNITS = [
   "Piece",
-  "Kilogram",
+  "kg",
   "Litre",
   "Box",
   "Packet",
   "Roll",
   "Set",
   "Pair",
-  "Meter",
+  "mtr",
   "Bag",
 ] as const;
 
@@ -287,7 +287,7 @@ export const StoreModule: React.FC = () => {
       return;
     }
     await saveMaster({
-      id: editingItemId ?? undefined,
+      ...(editingItemId ? { id: editingItemId } : {}),
       masterType: "item",
       subType: "store",
       code: itemCode.trim() || `STR-${Date.now().toString().slice(-4)}`,

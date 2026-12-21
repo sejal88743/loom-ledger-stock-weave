@@ -29,6 +29,7 @@ import {
   DEFAULT_INTEREST_RATE_MONTHLY_PCT,
   formatINR,
   formatNumber,
+  formatUnitLabel,
   formatWhatsAppPhone,
   resolvePartyWhatsAppNumber,
   resolveVoucherDueDate,
@@ -89,10 +90,14 @@ export const ToolsAdminModule: React.FC<{
     staff,
     masters,
     vouchers,
+    allVouchers,
+    companies,
+    activeCompany,
     beams,
     takas,
     stockLedger,
     ledgerEntries,
+    allLedgerEntries,
     operations,
     itemStockMap,
     appPrefs,
@@ -250,7 +255,7 @@ export const ToolsAdminModule: React.FC<{
         return {
           title: t.quality || "Textile Taka",
           code: t.takaNumber,
-          sub: `${t.meter} m · ${t.netWeight} kg · Avg ${t.averageWet}`,
+          sub: `${t.meter} mtr · ${t.netWeight} kg · Avg ${t.averageWet}`,
         };
       }
     } else if (labelTargetType === "beam") {
@@ -259,7 +264,7 @@ export const ToolsAdminModule: React.FC<{
         return {
           title: String(b.details["beamQuality"] || "Weaver Beam"),
           code: b.beamNumber,
-          sub: `${b.currentMeter} m · ${b.netWeight} kg · ${b.machineNumber || ""}`,
+          sub: `${b.currentMeter} mtr · ${b.netWeight} kg · ${b.machineNumber || ""}`,
         };
       }
     } else if (labelTargetType === "item") {
@@ -604,7 +609,7 @@ export const ToolsAdminModule: React.FC<{
               it.name,
               String(it.details["category"] || ""),
               qty,
-              String(it.details["unit"] || "Meter"),
+              formatUnitLabel(it.details["unit"] || "mtr"),
               rate,
               round2(qty * rate),
             ];
@@ -620,9 +625,9 @@ export const ToolsAdminModule: React.FC<{
             "Date",
             "Quality",
             "Machine",
-            "Initial Mtr",
-            "Current Mtr",
-            "Net Wt",
+            "Initial mtr",
+            "Current mtr",
+            "Net Wt (kg)",
             "Status",
           ],
           rows: beams.map((b) => [
@@ -646,8 +651,8 @@ export const ToolsAdminModule: React.FC<{
             "Quality",
             "Beam",
             "Loom",
-            "Meter",
-            "Net Wt",
+            "mtr",
+            "Net Wt (kg)",
             "Avg Wet",
             "Status",
           ],
@@ -950,7 +955,7 @@ export const ToolsAdminModule: React.FC<{
                   {labelTargetType === "taka" &&
                     takas.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.takaNumber} · {t.quality} ({t.meter}m)
+                        {t.takaNumber} · {t.quality} ({t.meter} mtr)
                       </option>
                     ))}
                   {labelTargetType === "beam" &&
@@ -1329,8 +1334,8 @@ export const ToolsAdminModule: React.FC<{
                 onChange={(e) => setTakaAvgWeightBasis(e.target.value as "net" | "gross")}
                 className="h-8 w-full rounded border bg-background px-2 text-xs"
               >
-                <option value="net">Net Weight / Meter × 1000</option>
-                <option value="gross">Gross Weight / Meter × 1000</option>
+                <option value="net">Net Weight (kg) / mtr × 1000</option>
+                <option value="gross">Gross Weight (kg) / mtr × 1000</option>
               </select>
             </div>
             <div>
@@ -1711,8 +1716,8 @@ export const ToolsAdminModule: React.FC<{
                 <p className="text-[11px] text-muted-foreground">
                   Company profile, logo, theme colors, print layout, model choice, and module
                   toggles are stored in{" "}
-                  <code className="font-mono">workspaces.app_preferences</code> in the Supabase /
-                  Lovable Cloud SQL schema for cross-device sync.
+                  <code className="font-mono">workspaces.app_preferences</code> in the Supabase SQL
+                  schema for cross-device sync.
                 </p>
               </div>
             </div>
@@ -1827,7 +1832,7 @@ export const ToolsAdminModule: React.FC<{
                         setPrefsForm((p) => ({ ...p, autoDeductBeamOnTaka: e.target.checked }))
                       }
                     />
-                    <span>Auto-deduct Beam meters when Takas are added</span>
+                    <span>Auto-deduct Beam mtr when Takas are added</span>
                   </label>
                   <label className="flex items-center gap-2 rounded border px-2.5 py-1.5 cursor-pointer hover:bg-muted/40">
                     <input
@@ -1987,12 +1992,14 @@ export const ToolsAdminModule: React.FC<{
               downloadJSON(`loomledger_backup_${todayISO()}`, {
                 exportedAt: new Date().toISOString(),
                 workspace,
+                companies,
+                activeCompanyId: activeCompany.id,
                 masters,
-                vouchers,
+                vouchers: allVouchers,
                 beams,
                 takas,
                 stockLedger,
-                ledgerEntries,
+                ledgerEntries: allLedgerEntries,
                 operations,
               })
             }
@@ -2034,7 +2041,7 @@ export const ToolsAdminModule: React.FC<{
             className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-primary/5 text-primary px-3 h-8 text-xs font-medium hover:bg-primary/10"
           >
             <FileDown className="h-3.5 w-3.5" />
-            Download SQL Schema (Supabase / Lovable)
+            Download SQL Schema (Supabase)
           </a>
         </div>
       </div>

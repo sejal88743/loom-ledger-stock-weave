@@ -26,6 +26,7 @@ import {
   findPartyByGSTIN,
   formatINR,
   formatNumber,
+  formatUnitLabel,
   formatWhatsAppPhone,
   isHsn5407,
   normalizeGSTIN,
@@ -514,11 +515,11 @@ export const TradeModule: React.FC<{
 
     const effectiveRaw = raw || (matchedTaka ? String(matchedTaka.meter) : "");
     if (!effectiveRaw) {
-      toast.error("Enter Meters or select a valid Taka No");
+      toast.error("Enter mtr or select a valid Taka No");
       return;
     }
 
-    // Support rapid single entry OR pasted comma/space/newline-separated meters
+    // Support rapid single entry OR pasted comma/space/newline-separated mtr values
     const tokens = effectiveRaw
       .split(/[\s,;]+/)
       .map((t) => t.trim())
@@ -526,12 +527,12 @@ export const TradeModule: React.FC<{
 
     const parsedMeters = tokens.map((t) => Number(t)).filter((n) => Number.isFinite(n) && n > 0);
     if (parsedMeters.length === 0) {
-      toast.error("Enter a valid meter value (e.g. 94.25)");
+      toast.error("Enter a valid mtr value (e.g. 94.25)");
       return;
     }
 
     if (takaNoClean && parsedMeters.length > 1) {
-      toast.error("Enter one meter value when linking a specific Taka No");
+      toast.error("Enter one mtr value when linking a specific Taka No");
       return;
     }
 
@@ -738,13 +739,7 @@ export const TradeModule: React.FC<{
             : round2(firstItem.rate || Number(matchedItem?.details["purchaseRate"] ?? 0));
 
         const summaryUnit =
-          totalWeight > 0
-            ? "Kilogram"
-            : totalMeter > 0
-              ? "Meter"
-              : isBeamChallan
-                ? "Beam"
-                : "Piece";
+          totalWeight > 0 ? "kg" : totalMeter > 0 ? "mtr" : isBeamChallan ? "Beam" : "Piece";
         const category = String(
           matchedItem?.details["category"] || (isBeamChallan ? "Beam Stock" : "Yarn Stock"),
         );
@@ -773,7 +768,7 @@ export const TradeModule: React.FC<{
             remarks: [
               isBeamChallan ? `${beamCount} Beams` : `${totalCartons} Cartons`,
               totalPcs > 0 ? `${totalPcs} Pcs` : "",
-              totalMeter > 0 ? `${totalMeter} m` : "",
+              totalMeter > 0 ? `${totalMeter} mtr` : "",
               purchaseScanDraft.challanNo ? `Ch: ${purchaseScanDraft.challanNo}` : "",
             ]
               .filter(Boolean)
@@ -816,7 +811,7 @@ export const TradeModule: React.FC<{
       design: String(it.details["design"] || ""),
       colour: String(it.details["colour"] || ""),
       hsn: String(it.details["hsn"] || ""),
-      unit: String(it.details["unit"] || "Meter"),
+      unit: formatUnitLabel(it.details["unit"] || "mtr"),
       gstRate: Number(it.details["gstRate"] ?? 5),
       rate: Number(isPur ? (it.details["purchaseRate"] ?? 0) : (it.details["salesRate"] ?? 0)),
     });
@@ -835,7 +830,7 @@ export const TradeModule: React.FC<{
       meter: tk.meter,
       weight: tk.netWeight,
       qty: 1,
-      unit: "Meter",
+      unit: "mtr",
     });
   };
 
@@ -927,7 +922,7 @@ export const TradeModule: React.FC<{
             category: String(itemRec?.details["category"] || "Grey Fabric Stock"),
             quality: String(ch.details["quality"] || ""),
             hsn: String(itemRec?.details["hsn"] || ""),
-            unit: "Meter",
+            unit: "mtr",
             qty: entries.length || 1,
             meter: totalMtr,
             rate: Number(itemRec?.details["salesRate"] ?? 0),
@@ -1031,7 +1026,7 @@ export const TradeModule: React.FC<{
       }
       const validEntries = challanEntries.filter((x) => Number(x.meter) > 0);
       if (validEntries.length === 0) {
-        toast.error("Add at least one Meter entry");
+        toast.error("Add at least one mtr entry");
         return;
       }
 
@@ -1051,7 +1046,7 @@ export const TradeModule: React.FC<{
           design: String(selectedItem?.details["design"] || ""),
           colour: String(selectedItem?.details["colour"] || ""),
           hsn: String(selectedItem?.details["hsn"] || ""),
-          unit: "Meter",
+          unit: "mtr",
           qty: totalTaka,
           meter: totalMeters,
           rate,
@@ -1099,7 +1094,7 @@ export const TradeModule: React.FC<{
             roundOff: chTotals.roundOff,
           },
         });
-        toast.success(`Challan ${voucherNumber} saved (${totalTaka} Taka · ${totalMeters} Mtrs)`);
+        toast.success(`Challan ${voucherNumber} saved (${totalTaka} Taka · ${totalMeters} mtr)`);
         resetForm("challan");
         setSubView("register");
       } catch (err) {
@@ -1308,7 +1303,7 @@ export const TradeModule: React.FC<{
         "Agent",
         "Lot No",
         "Total Taka",
-        "Total Mtrs",
+        "Total mtr",
         "Status",
       ];
       const rows = registerList.map((v) => {
@@ -1523,7 +1518,7 @@ export const TradeModule: React.FC<{
                         "Party",
                         "Quality",
                         "Total Taka",
-                        "Total Mtrs",
+                        "Total mtr",
                         "Status",
                       ]
                     : [
@@ -1596,7 +1591,7 @@ export const TradeModule: React.FC<{
                 Total Taka: <strong className="text-sm text-primary">{challanTotalTaka}</strong>
               </span>
               <span>
-                Total Mtrs:{" "}
+                Total mtr:{" "}
                 <strong className="text-sm text-primary">{formatNumber(challanTotalMeters)}</strong>
               </span>
             </div>
@@ -1763,7 +1758,7 @@ export const TradeModule: React.FC<{
               </div>
               <div className="flex-1 min-w-0 max-w-sm">
                 <Label className="text-[11px]">
-                  Meters * (Press Enter to add — linked Takas auto-mark Delivered in Production)
+                  mtr * (Press Enter to add — linked Takas auto-mark Delivered in Production)
                 </Label>
                 <Input
                   ref={quickMeterRef}
@@ -1775,7 +1770,7 @@ export const TradeModule: React.FC<{
                       handleAddQuickMeter();
                     }
                   }}
-                  placeholder="Enter meters (e.g. 94.25)"
+                  placeholder="Enter mtr (e.g. 94.25)"
                   className="h-8 text-xs font-mono"
                   autoFocus
                 />
@@ -1830,7 +1825,7 @@ export const TradeModule: React.FC<{
                   {Array.from({ length: formColumns.colCount }).map((_, cIdx) => (
                     <React.Fragment key={cIdx}>
                       <th className="p-1.5 text-center border-r w-14 font-semibold">Srl / TK</th>
-                      <th className="p-1.5 text-right border-r font-semibold">Meters</th>
+                      <th className="p-1.5 text-right border-r font-semibold">mtr</th>
                     </React.Fragment>
                   ))}
                 </tr>
@@ -1924,7 +1919,7 @@ export const TradeModule: React.FC<{
                 Total Taka: <strong>{challanTotalTaka}</strong>
               </span>
               <span>
-                Total Mtrs: <strong>{formatNumber(challanTotalMeters)}</strong>
+                Total mtr: <strong>{formatNumber(challanTotalMeters)}</strong>
               </span>
             </div>
           </div>
@@ -1960,7 +1955,7 @@ export const TradeModule: React.FC<{
                 </h2>
                 <p className="text-[11px] text-muted-foreground mt-0.5">
                   Sales Invoices can only be created from an existing Challan. Party, Item, Taka
-                  &amp; Meters stay identical — only Rate &amp; Discount are added on the bill.
+                  &amp; mtr stay identical — only Rate &amp; Discount are added on the bill.
                 </p>
               </div>
               {onNavigate && (
@@ -2001,7 +1996,7 @@ export const TradeModule: React.FC<{
                       <th className="p-2.5 text-left">Party</th>
                       <th className="p-2.5 text-left">Quality</th>
                       <th className="p-2.5 text-right">Total Taka</th>
-                      <th className="p-2.5 text-right">Total Mtrs</th>
+                      <th className="p-2.5 text-right">Total mtr</th>
                       <th className="p-2.5 text-right">Action</th>
                     </tr>
                   </thead>
@@ -2023,7 +2018,7 @@ export const TradeModule: React.FC<{
                           </td>
                           <td className="p-2.5 text-right font-mono">{totalTaka}</td>
                           <td className="p-2.5 text-right font-mono font-semibold">
-                            {formatNumber(totalMtrs)} m
+                            {formatNumber(totalMtrs)} mtr
                           </td>
                           <td className="p-2.5 text-right">
                             <Button
@@ -2354,7 +2349,7 @@ export const TradeModule: React.FC<{
                     >
                       <option value="Rate Difference">Rate Difference</option>
                       <option value="Quality / Damage Claim">Quality / Damage Claim</option>
-                      <option value="Quantity / Meter Shortage">Quantity / Meter Shortage</option>
+                      <option value="Quantity / Meter Shortage">Quantity / mtr Shortage</option>
                       <option value="Cash Discount / Rebate">Cash Discount / Rebate</option>
                       <option value="Interest Adjustment">Interest Adjustment</option>
                       <option value="Goods Return">Goods Return</option>
@@ -2481,7 +2476,7 @@ export const TradeModule: React.FC<{
                       <th className="p-2 text-left">Item / Quality (From Challan)</th>
                       <th className="p-2 text-left w-20">HSN</th>
                       <th className="p-2 text-right w-20">Taka / Qty</th>
-                      <th className="p-2 text-right w-24">Challan Meters</th>
+                      <th className="p-2 text-right w-24">Challan mtr</th>
                       <th className="p-2 text-right w-24 text-primary">Rate *</th>
                       <th className="p-2 text-right w-16 text-primary">Disc% *</th>
                       <th className="p-2 text-right w-24">Taxable</th>
@@ -2563,7 +2558,7 @@ export const TradeModule: React.FC<{
                         {attachedChallan.docCategory === "beam" ? "Beam Count" : "Carton Count"}
                       </th>
                       <th className="p-2 text-right w-28">Total Pcs</th>
-                      <th className="p-2 text-right w-28">Total Wet (Kg)</th>
+                      <th className="p-2 text-right w-28">Total Wet (kg)</th>
                       <th className="p-2 text-right w-24 text-primary">Rate</th>
                       <th className="p-2 text-right w-16 text-primary">GST%</th>
                       <th className="p-2 text-right w-28">Net Amt</th>
@@ -2615,7 +2610,7 @@ export const TradeModule: React.FC<{
                             {totalPcsVal > 0
                               ? formatNumber(totalPcsVal, 0)
                               : ln.meter > 0
-                                ? `${formatNumber(ln.meter)} m`
+                                ? `${formatNumber(ln.meter)} mtr`
                                 : "0"}
                           </td>
                           <td className="p-1.5">
@@ -2710,13 +2705,13 @@ export const TradeModule: React.FC<{
                         className={`p-1.5 text-right ${activeVType === "purchase" ? "w-[50px]" : "w-20"}`}
                       >
                         {activeVType === "purchase" || activeVType === "purchase_order"
-                          ? "Beam Mtr"
-                          : "Meter"}
+                          ? "Beam mtr"
+                          : "mtr"}
                       </th>
                       <th
                         className={`p-1.5 text-right ${activeVType === "purchase" ? "w-[65px]" : "w-20"}`}
                       >
-                        Net Wt (Kg)
+                        Net Wt (kg)
                       </th>
                       {activeVType !== "purchase" && (
                         <th className="p-1.5 text-right w-20">Rate</th>
@@ -2796,7 +2791,7 @@ export const TradeModule: React.FC<{
                                 )
                                 .map((t) => (
                                   <option key={t.id} value={t.id}>
-                                    {t.takaNumber} ({t.meter}m)
+                                    {t.takaNumber} ({t.meter} mtr)
                                   </option>
                                 ))}
                             </select>
@@ -2971,7 +2966,7 @@ export const TradeModule: React.FC<{
                       <option value="">+ Attach Beam to Row</option>
                       {beams.map((b) => (
                         <option key={b.id} value={b.id}>
-                          {b.beamNumber} ({b.currentMeter}m)
+                          {b.beamNumber} ({b.currentMeter} mtr)
                         </option>
                       ))}
                     </select>
@@ -3149,7 +3144,7 @@ export const TradeModule: React.FC<{
                     <th className="p-2.5 text-left font-medium">Quality</th>
                     <th className="p-2.5 text-left font-medium">Agent / Lot</th>
                     <th className="p-2.5 text-right font-medium">Total Taka</th>
-                    <th className="p-2.5 text-right font-medium">Total Mtrs</th>
+                    <th className="p-2.5 text-right font-medium">Total mtr</th>
                     <th className="p-2.5 text-left font-medium">Status</th>
                     <th className="p-2.5 text-right font-medium no-print">Actions</th>
                   </tr>
@@ -3501,7 +3496,7 @@ export const TradeModule: React.FC<{
                 <th className="p-2.5 text-left font-medium">Party Name</th>
                 <th className="p-2.5 text-right font-medium">Vouchers</th>
                 <th className="p-2.5 text-right font-medium">
-                  {mode === "challan" ? "Total Meters" : "Total Value"}
+                  {mode === "challan" ? "Total mtr" : "Total Value"}
                 </th>
                 <th className="p-2.5 text-right font-medium">
                   {mode === "challan" ? "Total Taka" : "Pending Balance"}
@@ -3514,7 +3509,7 @@ export const TradeModule: React.FC<{
                   <td className="p-2.5 font-medium">{row.party}</td>
                   <td className="p-2.5 text-right font-mono">{row.count}</td>
                   <td className="p-2.5 text-right font-mono">
-                    {mode === "challan" ? `${formatNumber(row.total)} m` : formatINR(row.total)}
+                    {mode === "challan" ? `${formatNumber(row.total)} mtr` : formatINR(row.total)}
                   </td>
                   <td className="p-2.5 text-right font-mono font-semibold">
                     {mode === "challan" ? row.balance : formatINR(row.balance)}
@@ -3724,7 +3719,7 @@ export const TradeModule: React.FC<{
                                 borderRight: cIdx < colCount - 1 ? `1.5px solid ${accent}` : "none",
                               }}
                             >
-                              Meters
+                              mtr
                             </th>
                           </React.Fragment>
                         ))}
@@ -3796,7 +3791,7 @@ export const TradeModule: React.FC<{
                         </span>
                       </div>
                       <div>
-                        <span style={{ color: accent }}>Total Mtrs :</span>
+                        <span style={{ color: accent }}>Total mtr :</span>
                         <span className="font-mono font-bold text-indigo-950 ml-2">
                           {formatNumber(totalMtrs)}
                         </span>
@@ -4111,7 +4106,7 @@ export const TradeModule: React.FC<{
                       <th className="p-1.5">#</th>
                       <th className="p-1.5">Description</th>
                       <th className="p-1.5">HSN</th>
-                      <th className="p-1.5 text-right">Qty / Mtr</th>
+                      <th className="p-1.5 text-right">Qty / mtr</th>
                       <th className="p-1.5 text-right">Rate</th>
                       <th className="p-1.5 text-right">Tax</th>
                       <th className="p-1.5 text-right">Amount</th>
@@ -4137,7 +4132,9 @@ export const TradeModule: React.FC<{
                           </td>
                           <td className="p-1.5 font-mono">{it.hsn}</td>
                           <td className="p-1.5 text-right font-mono">
-                            {it.meter > 0 ? `${it.meter} m` : `${it.qty} ${it.unit}`}
+                            {it.meter > 0
+                              ? `${it.meter} mtr`
+                              : `${it.qty} ${formatUnitLabel(it.unit)}`}
                           </td>
                           <td className="p-1.5 text-right font-mono">{formatNumber(it.rate)}</td>
                           <td className="p-1.5 text-right font-mono">{it.gstRate}%</td>
@@ -4223,8 +4220,8 @@ export const TradeModule: React.FC<{
                   Upload or capture a Beam Challan or Yarn Carton Challan (Image or PDF)
                 </div>
                 <p className="text-[11px] text-muted-foreground">
-                  Extracts Party Name, Address, GST No, Contact No, Net Wt, Beam No &amp; Beam
-                  Meter. Duplicate parties are checked strictly by GSTIN.
+                  Extracts Party Name, Address, GST No, Contact No, Net Wt, Beam No &amp; Beam mtr.
+                  Duplicate parties are checked strictly by GSTIN.
                 </p>
               </div>
               <label className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 h-8 text-xs font-medium cursor-pointer hover:opacity-90">
@@ -4396,13 +4393,13 @@ export const TradeModule: React.FC<{
                     </span>
                     <strong className="text-foreground">
                       {round2(purchaseScanDraft.items.reduce((s, i) => s + (i.netWeight || 0), 0))}{" "}
-                      Kg
+                      kg
                     </strong>
                   </div>
                   <div>
                     <span className="text-[10px] text-muted-foreground block">
                       Total{" "}
-                      {purchaseScanDraft.docCategory === "yarn_carton" ? "Pcs (Cheese)" : "Meters"}
+                      {purchaseScanDraft.docCategory === "yarn_carton" ? "Pcs (Cheese)" : "mtr"}
                     </span>
                     <strong className="text-foreground">
                       {round2(
@@ -4445,9 +4442,9 @@ export const TradeModule: React.FC<{
                         <th className="p-2 text-right">
                           {purchaseScanDraft.docCategory === "yarn_carton"
                             ? "Cheese (Pcs)"
-                            : "Beam Meter"}
+                            : "Beam mtr"}
                         </th>
-                        <th className="p-2 text-right">Net Wt (Kg)</th>
+                        <th className="p-2 text-right">Net Wt (kg)</th>
                         <th className="p-2 text-right">Rate</th>
                       </tr>
                     </thead>
@@ -4669,13 +4666,13 @@ export const TradeModule: React.FC<{
                   </div>
                   <div>
                     <span className="text-[10px] text-muted-foreground block">
-                      {isBeam ? "Total Meters" : "Total Pcs (Cheese)"}
+                      {isBeam ? "Total mtr" : "Total Pcs (Cheese)"}
                     </span>
-                    <strong>{isBeam ? `${formatNumber(totalMeter)} m` : totalPcs}</strong>
+                    <strong>{isBeam ? `${formatNumber(totalMeter)} mtr` : totalPcs}</strong>
                   </div>
                   <div>
-                    <span className="text-[10px] text-muted-foreground block">Total Wet (Kg)</span>
-                    <strong>{formatNumber(totalWet, 3)} Kg</strong>
+                    <span className="text-[10px] text-muted-foreground block">Total Wet (kg)</span>
+                    <strong>{formatNumber(totalWet, 3)} kg</strong>
                   </div>
                   <div>
                     <span className="text-[10px] text-muted-foreground block">Taxable Amount</span>
@@ -4690,8 +4687,8 @@ export const TradeModule: React.FC<{
                         <th className="p-2 text-center w-8">#</th>
                         <th className="p-2 text-left">Item / Quality</th>
                         <th className="p-2 text-left">{isBeam ? "Beam No" : "Carton No"}</th>
-                        <th className="p-2 text-right">{isBeam ? "Beam Meter" : "Cheese / Pcs"}</th>
-                        <th className="p-2 text-right">Net Wt (Kg)</th>
+                        <th className="p-2 text-right">{isBeam ? "Beam mtr" : "Cheese / Pcs"}</th>
+                        <th className="p-2 text-right">Net Wt (kg)</th>
                         <th className="p-2 text-right">Rate</th>
                         <th className="p-2 text-right">Amount</th>
                       </tr>

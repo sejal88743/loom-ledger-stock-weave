@@ -18,7 +18,13 @@ import {
 import { toast } from "sonner";
 
 import { todayISO, useERP } from "@/contexts/ERPContext";
-import { calculateTakaAverageWet, formatINR, formatNumber, round2 } from "@/lib/erp-math";
+import {
+  calculateTakaAverageWet,
+  formatINR,
+  formatNumber,
+  formatUnitLabel,
+  round2,
+} from "@/lib/erp-math";
 import { downloadCSV, downloadExcel, parseCSV, triggerPrint } from "@/lib/export-utils";
 import { buildTableReportPdfFile, downloadPdfFile } from "@/lib/pdf-utils";
 import { scanDocumentFile } from "@/lib/scan-client";
@@ -269,8 +275,8 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     "Status",
                     "Quality",
                     "Machine",
-                    "Initial Mtr",
-                    "Balance Mtr",
+                    "Initial mtr",
+                    "Balance mtr",
                     "Net Wt",
                   ],
                   filteredBeams.map((b) => [
@@ -303,8 +309,8 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     "Status",
                     "Quality",
                     "Machine",
-                    "Initial Mtr",
-                    "Balance Mtr",
+                    "Initial mtr",
+                    "Balance mtr",
                     "Net Wt",
                   ],
                   rows: filteredBeams.map((b) => [
@@ -347,9 +353,9 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 <th className="p-2.5 text-left">Date</th>
                 <th className="p-2.5 text-left">Quality / Purchase Ref</th>
                 <th className="p-2.5 text-left">Machine</th>
-                <th className="p-2.5 text-right">Initial Mtr</th>
-                <th className="p-2.5 text-right">Remaining Mtr</th>
-                <th className="p-2.5 text-right">Net Wt (Kg)</th>
+                <th className="p-2.5 text-right">Initial mtr</th>
+                <th className="p-2.5 text-right">Remaining mtr</th>
+                <th className="p-2.5 text-right">Net Wt (kg)</th>
                 <th className="p-2.5 text-left">Status</th>
                 <th className="p-2.5 text-right no-print">Actions</th>
               </tr>
@@ -495,7 +501,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 />
               </div>
               <div>
-                <Label className="text-xs">Initial Meter</Label>
+                <Label className="text-xs">Initial mtr</Label>
                 <Input
                   type="number"
                   step="0.01"
@@ -507,7 +513,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 />
               </div>
               <div>
-                <Label className="text-xs">Current Meter</Label>
+                <Label className="text-xs">Current mtr</Label>
                 <Input
                   type="number"
                   step="0.01"
@@ -519,7 +525,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 />
               </div>
               <div>
-                <Label className="text-xs">Net Weight (Kg)</Label>
+                <Label className="text-xs">Net Weight (kg)</Label>
                 <Input
                   type="number"
                   step="0.01"
@@ -799,7 +805,8 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
               ))}
             </select>
             <span className="text-xs text-muted-foreground font-mono">
-              {filteredTakas.length} Takas · {formatNumber(totalMtr)} m · {formatNumber(totalWt)} kg
+              {filteredTakas.length} Takas · {formatNumber(totalMtr)} mtr · {formatNumber(totalWt)}{" "}
+              kg
             </span>
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -821,7 +828,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     "Quality",
                     "Beam",
                     "Machine",
-                    "Meter",
+                    "mtr",
                     "Net Wt",
                     "Avg Wet",
                     "Status",
@@ -857,7 +864,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     "Quality",
                     "Beam",
                     "Loom",
-                    "Meter",
+                    "mtr",
                     "Net Wt",
                     "Status",
                   ],
@@ -930,9 +937,9 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 <th className="p-2.5 text-left">Date</th>
                 <th className="p-2.5 text-left">Quality / Design / Shade</th>
                 <th className="p-2.5 text-left">Loom / Beam</th>
-                <th className="p-2.5 text-right">Meter</th>
-                <th className="p-2.5 text-right">Net Wt (Kg)</th>
-                <th className="p-2.5 text-right">Avg Wet (g/m)</th>
+                <th className="p-2.5 text-right">mtr</th>
+                <th className="p-2.5 text-right">Net Wt (kg)</th>
+                <th className="p-2.5 text-right">Avg Wet (g/mtr)</th>
                 <th className="p-2.5 text-right">Est. Profit</th>
                 <th className="p-2.5 text-left">Status</th>
                 <th className="p-2.5 text-right no-print">Actions</th>
@@ -1089,7 +1096,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 />
               </div>
               <div>
-                <Label className="text-xs">Meter *</Label>
+                <Label className="text-xs">mtr *</Label>
                 <Input
                   type="number"
                   step="0.01"
@@ -1099,7 +1106,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 />
               </div>
               <div>
-                <Label className="text-xs">Net Weight (Kg) *</Label>
+                <Label className="text-xs">Net Weight (kg) *</Label>
                 <Input
                   type="number"
                   step="0.01"
@@ -1111,7 +1118,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 />
               </div>
               <div>
-                <Label className="text-xs">Gross Weight (Kg)</Label>
+                <Label className="text-xs">Gross Weight (kg)</Label>
                 <Input
                   type="number"
                   step="0.01"
@@ -1127,7 +1134,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   Auto Avg Wet ({workspace?.takaAvgWeightBasis || "net"})
                 </Label>
                 <Input
-                  value={`${previewAvgWet} g/m`}
+                  value={`${previewAvgWet} g/mtr`}
                   readOnly
                   className="h-8 text-xs font-mono bg-muted"
                 />
@@ -1149,7 +1156,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 </datalist>
               </div>
               <div>
-                <Label className="text-xs">Beam No (Auto-less Meter)</Label>
+                <Label className="text-xs">Beam No (Auto-less mtr)</Label>
                 <select
                   value={String(takaForm["beamNumber"] || "")}
                   onChange={(e) => setTakaForm((p) => ({ ...p, beamNumber: e.target.value }))}
@@ -1158,7 +1165,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   <option value="">-- No Beam --</option>
                   {beams.map((b) => (
                     <option key={b.id} value={b.beamNumber}>
-                      {b.beamNumber} ({formatNumber(b.currentMeter)} m rem)
+                      {b.beamNumber} ({formatNumber(b.currentMeter)} mtr rem)
                     </option>
                   ))}
                 </select>
@@ -1188,7 +1195,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 />
               </div>
               <div>
-                <Label className="text-xs">Cost Rate / Mtr</Label>
+                <Label className="text-xs">Cost Rate / mtr</Label>
                 <Input
                   type="number"
                   step="0.01"
@@ -1198,7 +1205,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 />
               </div>
               <div>
-                <Label className="text-xs">Sale Rate / Mtr</Label>
+                <Label className="text-xs">Sale Rate / mtr</Label>
                 <Input
                   type="number"
                   step="0.01"
@@ -1252,7 +1259,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <Label className="text-xs">Meter Each</Label>
+                  <Label className="text-xs">mtr Each</Label>
                   <Input
                     type="number"
                     step="0.01"
@@ -1262,7 +1269,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   />
                 </div>
                 <div>
-                  <Label className="text-xs">Net Wt Each (Kg)</Label>
+                  <Label className="text-xs">Net Wt Each (kg)</Label>
                   <Input
                     type="number"
                     step="0.01"
@@ -1298,11 +1305,11 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
             {splitTaka && (
               <form onSubmit={handleSplitTaka} className="space-y-3 text-xs">
                 <div className="text-muted-foreground">
-                  Original: {splitTaka.meter} m · {splitTaka.netWeight} kg
+                  Original: {splitTaka.meter} mtr · {splitTaka.netWeight} kg
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <Label className="text-xs">Child Taka Meter</Label>
+                    <Label className="text-xs">Child Taka mtr</Label>
                     <Input
                       type="number"
                       step="0.01"
@@ -1312,7 +1319,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     />
                   </div>
                   <div>
-                    <Label className="text-xs">Child Taka Weight (Kg)</Label>
+                    <Label className="text-xs">Child Taka Weight (kg)</Label>
                     <Input
                       type="number"
                       step="0.01"
@@ -1346,7 +1353,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <ScanLine className="h-4 w-4 text-primary" />
-                Scan to Add Takas (Serial No, Machine No, Meter &rarr; Beam Less)
+                Scan to Add Takas (Serial No, Machine No, mtr &rarr; Beam Less)
               </DialogTitle>
             </DialogHeader>
             {(() => {
@@ -1443,7 +1450,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 const mNo = normalizeMachineDigits(quickScanMachine);
                 const mtr = round2(Number(quickScanMeter));
                 if (!sNo || !Number.isFinite(mtr) || mtr <= 0) {
-                  toast.error("Enter valid Serial No and Meter");
+                  toast.error("Enter valid Serial No and mtr");
                   return;
                 }
                 setScanRows((prev) => [
@@ -1529,7 +1536,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     }),
                   );
                   toast.success(
-                    `Saved ${saved} Taka(s) as "${commonQuality}" and deducted meters from linked Beam(s)`,
+                    `Saved ${saved} Taka(s) as "${commonQuality}" and deducted mtr from linked Beam(s)`,
                   );
                   setScanTakaModal(false);
                 } catch (err) {
@@ -1570,7 +1577,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                       )}
                     </div>
                     <div>
-                      <Label className="text-[11px]">Default Beam No (For Less Meter)</Label>
+                      <Label className="text-[11px]">Default Beam No (For Less mtr)</Label>
                       <select
                         value={scanDefaultBeam}
                         onChange={(e) => {
@@ -1588,7 +1595,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         <option value="">-- Auto by Machine / Select --</option>
                         {beams.map((b) => (
                           <option key={b.id} value={b.beamNumber}>
-                            {b.beamNumber} · {formatNumber(b.currentMeter)} m rem (
+                            {b.beamNumber} · {formatNumber(b.currentMeter)} mtr rem (
                             {b.machineNumber || "No Loom"})
                           </option>
                         ))}
@@ -1630,11 +1637,11 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   {/* Handheld Barcode / Fast Manual Scan Row */}
                   <div className="rounded-lg border p-3 space-y-2">
                     <div className="text-[11px] font-medium text-muted-foreground">
-                      Barcode / Rapid Scan Input (Serial No + Machine No + Meter)
+                      Barcode / Rapid Scan Input (Serial No + Machine No + mtr)
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end">
                       <div className="col-span-2 sm:col-span-2">
-                        <Label className="text-[11px]">Barcode String (Serial Machine Meter)</Label>
+                        <Label className="text-[11px]">Barcode String (Serial Machine mtr)</Label>
                         <Input
                           value={quickBarcodeLine}
                           onChange={(e) => setQuickBarcodeLine(e.target.value)}
@@ -1675,7 +1682,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         </datalist>
                       </div>
                       <div>
-                        <Label className="text-[11px]">Meter *</Label>
+                        <Label className="text-[11px]">mtr *</Label>
                         <Input
                           type="number"
                           step="0.01"
@@ -1709,8 +1716,8 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         <tr>
                           <th className="p-2 text-left min-w-[165px] w-[180px]">Taka No *</th>
                           <th className="p-2 text-left w-[72px]">Mach #</th>
-                          <th className="p-2 text-right w-[88px]">Meter *</th>
-                          <th className="p-2 text-right w-[80px]">Wt (Kg)</th>
+                          <th className="p-2 text-right w-[88px]">mtr *</th>
+                          <th className="p-2 text-right w-[80px]">Wt (kg)</th>
                           <th className="p-2 text-left min-w-[130px]">Beam No</th>
                           <th className="p-2 text-left min-w-[120px]">Item (Same)</th>
                           <th className="p-2 w-8"></th>
@@ -1806,7 +1813,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                                   <option value="">-- Select Beam --</option>
                                   {beams.map((b) => (
                                     <option key={b.id} value={b.beamNumber}>
-                                      {b.beamNumber} ({formatNumber(b.currentMeter)} m)
+                                      {b.beamNumber} ({formatNumber(b.currentMeter)} mtr)
                                     </option>
                                   ))}
                                 </select>
@@ -1838,7 +1845,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   {beamDeductionSummary.length > 0 && (
                     <div className="rounded-md border bg-muted/20 p-3 space-y-1.5">
                       <div className="text-[11px] font-semibold text-foreground">
-                        Beam Meter Auto-Less Preview
+                        Beam mtr Auto-Less Preview
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {beamDeductionSummary.map((b) => (
@@ -1848,8 +1855,8 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                           >
                             <span className="font-semibold">{b.beamNo}</span>
                             <span>
-                              {formatNumber(b.current)} m &minus; {formatNumber(b.less)} m ={" "}
-                              <strong className="text-primary">{formatNumber(b.after)} m</strong>
+                              {formatNumber(b.current)} mtr &minus; {formatNumber(b.less)} mtr ={" "}
+                              <strong className="text-primary">{formatNumber(b.after)} mtr</strong>
                             </span>
                           </div>
                         ))}
@@ -1872,7 +1879,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                       disabled={scanRows.length === 0 || !selectedScanItem}
                       onClick={() => void handleConfirmScannedTakas()}
                     >
-                      Save {scanRows.length} Takas &amp; Less Beam Meter
+                      Save {scanRows.length} Takas &amp; Less Beam mtr
                     </Button>
                   </div>
                 </div>
@@ -1888,6 +1895,30 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
   // STOCK & INVENTORY
   // =========================================================================
   if (mode === "stock") {
+    const inStockTakas = takas.filter((t) =>
+      ["In Stock", "Approved", "Produced", "Quality Checking"].includes(t.status),
+    );
+    const totalTakaStockCount = inStockTakas.length;
+    const totalTakaStockMeters = round2(inStockTakas.reduce((s, t) => s + Number(t.meter || 0), 0));
+    const totalTakaStockWeight = round2(
+      inStockTakas.reduce((s, t) => s + Number(t.netWeight || 0), 0),
+    );
+
+    const takaQualityMap = new Map<
+      string,
+      { quality: string; count: number; meters: number; weight: number }
+    >();
+    for (const t of inStockTakas) {
+      const qName = (t.quality || "General").trim() || "General";
+      const key = qName.toLowerCase();
+      const prev = takaQualityMap.get(key) ?? { quality: qName, count: 0, meters: 0, weight: 0 };
+      prev.count += 1;
+      prev.meters = round2(prev.meters + Number(t.meter || 0));
+      prev.weight = round2(prev.weight + Number(t.netWeight || 0));
+      takaQualityMap.set(key, prev);
+    }
+    const takaQualitySummary = [...takaQualityMap.values()].sort((a, b) => b.meters - a.meters);
+
     const itemSummaries = itemsMaster
       .filter((it) =>
         stockCategory === "all"
@@ -1909,14 +1940,27 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
         const rate = Number(it.details["purchaseRate"] ?? 0);
         const minStock = Number(it.details["minStock"] ?? 0);
         const maxStock = Number(it.details["maxStock"] ?? 0);
+        const itemNameKey = it.name.trim().toLowerCase();
+        const itemQualKey = String(it.details["quality"] || "")
+          .trim()
+          .toLowerCase();
+        const matchedTakas = inStockTakas.filter((t) => {
+          const tQual = (t.quality || "").trim().toLowerCase();
+          if (!tQual) return false;
+          return tQual === itemNameKey || (itemQualKey !== "" && tQual === itemQualKey);
+        });
+        const takaCount = matchedTakas.length;
+        const takaMeters = round2(matchedTakas.reduce((s, t) => s + Number(t.meter || 0), 0));
         return {
           item: it,
           category: String(it.details["category"] || "Grey Fabric Stock"),
-          unit: String(it.details["unit"] || "Meter"),
+          unit: formatUnitLabel(it.details["unit"] || "mtr"),
           opening,
           totalIn,
           totalOut,
           closing,
+          takaCount,
+          takaMeters,
           rate,
           value: round2(closing * rate),
           minStock,
@@ -1931,6 +1975,38 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
 
     return (
       <div className="space-y-4">
+        {/* Shared Taka Production Stock KPIs */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="rounded-lg border bg-cyan-50/70 dark:bg-cyan-950/30 border-cyan-200 dark:border-cyan-800/60 p-2.5">
+            <div className="text-[11px] font-medium text-cyan-800 dark:text-cyan-200">
+              Taka Stock (Total mtr)
+            </div>
+            <div className="text-lg font-bold font-mono tabular-nums text-cyan-900 dark:text-cyan-100">
+              {formatNumber(totalTakaStockMeters)} mtr
+            </div>
+          </div>
+          <div className="rounded-lg border bg-teal-50/70 dark:bg-teal-950/30 border-teal-200 dark:border-teal-800/60 p-2.5">
+            <div className="text-[11px] font-medium text-teal-800 dark:text-teal-200">
+              Taka Stock Count
+            </div>
+            <div className="text-lg font-bold font-mono tabular-nums text-teal-900 dark:text-teal-100">
+              {totalTakaStockCount} taka
+            </div>
+          </div>
+          <div className="rounded-lg border bg-indigo-50/70 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800/60 p-2.5">
+            <div className="text-[11px] font-medium text-indigo-800 dark:text-indigo-200">
+              Taka Stock Net Wt
+            </div>
+            <div className="text-lg font-bold font-mono tabular-nums text-indigo-900 dark:text-indigo-100">
+              {formatNumber(totalTakaStockWeight)} kg
+            </div>
+          </div>
+          <div className="rounded-lg border bg-card p-2.5">
+            <div className="text-[11px] font-medium text-muted-foreground">Total Stock Items</div>
+            <div className="text-lg font-bold font-mono tabular-nums">{itemSummaries.length}</div>
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-3 no-print">
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -1964,7 +2040,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
               onChange={(e) => setStockCategory(e.target.value)}
               className="h-8 rounded border bg-background px-2 text-xs"
             >
-              <option value="all">All 11 Stock Categories</option>
+              <option value="all">All Stock Categories</option>
               {STOCK_CATEGORIES.map((c) => (
                 <option key={c} value={c}>
                   {c}
@@ -1991,6 +2067,8 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     "Out",
                     "Closing",
                     "Unit",
+                    "Taka Count",
+                    "Taka mtr",
                     "Rate",
                     "Value",
                   ],
@@ -2003,6 +2081,8 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     s.totalOut,
                     s.closing,
                     s.unit,
+                    s.takaCount,
+                    s.takaMeters,
                     s.rate,
                     s.value,
                   ]),
@@ -2015,45 +2095,146 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
         </div>
 
         {(stockTab === "summary" || stockTab === "alerts") && (
-          <div className="rounded-lg border bg-card overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="bg-muted/40 border-b text-muted-foreground">
-                <tr>
-                  <th className="p-2.5 text-left">Code</th>
-                  <th className="p-2.5 text-left">Item / Fabric</th>
-                  <th className="p-2.5 text-left">Category</th>
-                  <th className="p-2.5 text-right">Opening</th>
-                  <th className="p-2.5 text-right">Inward</th>
-                  <th className="p-2.5 text-right">Outward</th>
-                  <th className="p-2.5 text-right">Closing Stock</th>
-                  <th className="p-2.5 text-right">Min Level</th>
-                  <th className="p-2.5 text-right">Stock Value</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {(stockTab === "alerts" ? alerts : itemSummaries).map((s) => (
-                  <tr key={s.item.id}>
-                    <td className="p-2.5 font-mono">{s.item.code}</td>
-                    <td className="p-2.5 font-medium">{s.item.name}</td>
-                    <td className="p-2.5">{s.category}</td>
-                    <td className="p-2.5 text-right font-mono">{formatNumber(s.opening)}</td>
-                    <td className="p-2.5 text-right font-mono text-emerald-600">
-                      {formatNumber(s.totalIn)}
-                    </td>
-                    <td className="p-2.5 text-right font-mono text-amber-600">
-                      {formatNumber(s.totalOut)}
-                    </td>
-                    <td
-                      className={`p-2.5 text-right font-mono font-semibold ${s.isOut ? "text-destructive" : ""}`}
-                    >
-                      {formatNumber(s.closing)} {s.unit}
-                    </td>
-                    <td className="p-2.5 text-right font-mono">{formatNumber(s.minStock)}</td>
-                    <td className="p-2.5 text-right font-mono">{formatINR(s.value)}</td>
+          <div className="space-y-4">
+            {/* Taka Production Stock Quality-wise Table */}
+            <div className="rounded-lg border border-cyan-200 dark:border-cyan-800/60 bg-card overflow-x-auto">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b bg-cyan-50/60 dark:bg-cyan-950/30">
+                <div className="text-xs font-bold text-cyan-900 dark:text-cyan-200">
+                  Taka Production Stock (Quality-wise) — Shared Across All Companies
+                </div>
+                <div className="text-xs font-mono font-semibold text-cyan-800 dark:text-cyan-200">
+                  {totalTakaStockCount} Taka · {formatNumber(totalTakaStockMeters)} mtr ·{" "}
+                  {formatNumber(totalTakaStockWeight)} kg
+                </div>
+              </div>
+              <table className="w-full text-xs">
+                <thead className="bg-muted/40 border-b text-muted-foreground">
+                  <tr>
+                    <th className="p-2.5 text-left">Quality</th>
+                    <th className="p-2.5 text-right">Taka Count</th>
+                    <th className="p-2.5 text-right">Total mtr</th>
+                    <th className="p-2.5 text-right">Net Wt (kg)</th>
+                    <th className="p-2.5 text-right">Avg Wet</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y">
+                  {takaQualitySummary.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="p-3 text-center text-muted-foreground">
+                        No in-stock takas found.
+                      </td>
+                    </tr>
+                  ) : (
+                    takaQualitySummary.map((row) => (
+                      <tr key={row.quality}>
+                        <td className="p-2.5 font-medium">{row.quality}</td>
+                        <td className="p-2.5 text-right font-mono font-semibold">{row.count}</td>
+                        <td className="p-2.5 text-right font-mono font-semibold text-cyan-700 dark:text-cyan-300">
+                          {formatNumber(row.meters)} mtr
+                        </td>
+                        <td className="p-2.5 text-right font-mono">
+                          {formatNumber(row.weight)} kg
+                        </td>
+                        <td className="p-2.5 text-right font-mono">
+                          {formatNumber(calculateTakaAverageWet(row.weight, row.meters))}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                {takaQualitySummary.length > 0 && (
+                  <tfoot>
+                    <tr className="border-t-2 font-bold bg-cyan-50/70 dark:bg-cyan-950/30">
+                      <td className="p-2.5">Total</td>
+                      <td className="p-2.5 text-right font-mono">{totalTakaStockCount}</td>
+                      <td className="p-2.5 text-right font-mono">
+                        {formatNumber(totalTakaStockMeters)} mtr
+                      </td>
+                      <td className="p-2.5 text-right font-mono">
+                        {formatNumber(totalTakaStockWeight)} kg
+                      </td>
+                      <td className="p-2.5 text-right font-mono">
+                        {formatNumber(
+                          calculateTakaAverageWet(totalTakaStockWeight, totalTakaStockMeters),
+                        )}
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+
+            <div className="rounded-lg border bg-card overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-muted/40 border-b text-muted-foreground">
+                  <tr>
+                    <th className="p-2.5 text-left">Code</th>
+                    <th className="p-2.5 text-left">Item / Fabric</th>
+                    <th className="p-2.5 text-left">Category</th>
+                    <th className="p-2.5 text-right">Opening</th>
+                    <th className="p-2.5 text-right">Inward</th>
+                    <th className="p-2.5 text-right">Outward</th>
+                    <th className="p-2.5 text-right">Closing Stock</th>
+                    <th className="p-2.5 text-right">Taka Cnt</th>
+                    <th className="p-2.5 text-right">Taka mtr</th>
+                    <th className="p-2.5 text-right">Min Level</th>
+                    <th className="p-2.5 text-right">Stock Value</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {(stockTab === "alerts" ? alerts : itemSummaries).map((s) => (
+                    <tr key={s.item.id}>
+                      <td className="p-2.5 font-mono">{s.item.code}</td>
+                      <td className="p-2.5 font-medium">{s.item.name}</td>
+                      <td className="p-2.5">{s.category}</td>
+                      <td className="p-2.5 text-right font-mono">{formatNumber(s.opening)}</td>
+                      <td className="p-2.5 text-right font-mono text-emerald-600">
+                        {formatNumber(s.totalIn)}
+                      </td>
+                      <td className="p-2.5 text-right font-mono text-amber-600">
+                        {formatNumber(s.totalOut)}
+                      </td>
+                      <td
+                        className={`p-2.5 text-right font-mono font-semibold ${s.isOut ? "text-destructive" : ""}`}
+                      >
+                        {formatNumber(s.closing)} {s.unit}
+                      </td>
+                      <td className="p-2.5 text-right font-mono font-semibold">
+                        {s.takaCount > 0 ? s.takaCount : "—"}
+                      </td>
+                      <td className="p-2.5 text-right font-mono font-semibold text-cyan-700 dark:text-cyan-300">
+                        {s.takaMeters > 0 ? `${formatNumber(s.takaMeters)} mtr` : "—"}
+                      </td>
+                      <td className="p-2.5 text-right font-mono">{formatNumber(s.minStock)}</td>
+                      <td className="p-2.5 text-right font-mono">{formatINR(s.value)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                {(stockTab === "alerts" ? alerts : itemSummaries).length > 0 && (
+                  <tfoot>
+                    <tr className="border-t-2 font-bold bg-muted/30">
+                      <td colSpan={7} className="p-2.5 text-right">
+                        Total Taka Production Stock (All In-Stock Takas):
+                      </td>
+                      <td className="p-2.5 text-right font-mono">{totalTakaStockCount}</td>
+                      <td className="p-2.5 text-right font-mono text-cyan-700 dark:text-cyan-300">
+                        {formatNumber(totalTakaStockMeters)} mtr
+                      </td>
+                      <td colSpan={2} className="p-2.5 text-right font-mono">
+                        {formatINR(
+                          round2(
+                            (stockTab === "alerts" ? alerts : itemSummaries).reduce(
+                              (sum, s) => sum + s.value,
+                              0,
+                            ),
+                          ),
+                        )}
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
           </div>
         )}
 
@@ -2063,6 +2244,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
               <thead className="bg-muted/40 border-b text-muted-foreground">
                 <tr>
                   <th className="p-2.5 text-left">Date</th>
+                  <th className="p-2.5 text-left">Company</th>
                   <th className="p-2.5 text-left">Voucher Type</th>
                   <th className="p-2.5 text-left">Voucher No</th>
                   <th className="p-2.5 text-left">Item</th>
@@ -2076,6 +2258,9 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 {sortedLedger.map((sl) => (
                   <tr key={sl.id}>
                     <td className="p-2.5 font-mono">{sl.entryDate}</td>
+                    <td className="p-2.5 text-muted-foreground">
+                      {String(sl.details["companyName"] || "—")}
+                    </td>
                     <td className="p-2.5 uppercase">{sl.voucherType}</td>
                     <td className="p-2.5 font-mono">{sl.voucherNumber}</td>
                     <td className="p-2.5 font-medium">{sl.itemName}</td>
@@ -2085,10 +2270,14 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         .join(" / ") || "—"}
                     </td>
                     <td className="p-2.5 text-right font-mono text-emerald-600">
-                      {sl.stockIn > 0 ? formatNumber(sl.stockIn) : "—"}
+                      {sl.stockIn > 0
+                        ? `${formatNumber(sl.stockIn)} ${formatUnitLabel(sl.details["unit"])}`
+                        : "—"}
                     </td>
                     <td className="p-2.5 text-right font-mono text-amber-600">
-                      {sl.stockOut > 0 ? formatNumber(sl.stockOut) : "—"}
+                      {sl.stockOut > 0
+                        ? `${formatNumber(sl.stockOut)} ${formatUnitLabel(sl.details["unit"])}`
+                        : "—"}
                     </td>
                     <td className="p-2.5 text-right font-mono">{formatINR(sl.value)}</td>
                   </tr>
@@ -2244,7 +2433,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
           <div className="rounded-lg border bg-card p-3">
             <div className="text-[11px] text-muted-foreground">Logged Shift Production</div>
             <div className="text-lg font-bold font-mono tabular-nums">
-              {formatNumber(totalLoggedProdMeters)} m
+              {formatNumber(totalLoggedProdMeters)} mtr
             </div>
           </div>
           <div className="rounded-lg border bg-card p-3">
@@ -2255,7 +2444,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
             <div className="text-[11px] text-muted-foreground">Delivered Takas (Challan)</div>
             <div className="text-lg font-bold font-mono tabular-nums text-indigo-700 dark:text-indigo-400">
               {deliveredTakasList.length} (
-              {formatNumber(round2(deliveredTakasList.reduce((s, t) => s + t.meter, 0)))} m)
+              {formatNumber(round2(deliveredTakasList.reduce((s, t) => s + t.meter, 0)))} mtr)
             </div>
           </div>
           <div className="rounded-lg border bg-card p-3">
@@ -2303,7 +2492,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   o.refNumber,
                   o.opDate,
                   o.status,
-                  `${String(o.details["machine"] || o.details["jobWorker"] || "")} ${o.details["meterProduced"] ? `${o.details["meterProduced"]} m` : ""}`,
+                  `${String(o.details["machine"] || o.details["jobWorker"] || "")} ${o.details["meterProduced"] ? `${o.details["meterProduced"]} mtr` : ""}`,
                 ]),
                 filename: `${mode}_${todayISO()}`,
               });
@@ -2361,7 +2550,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     <td className="p-2.5 font-mono">{o.opDate}</td>
                     <td className="p-2.5">
                       {mode === "production" &&
-                        `Loom ${String(o.details["machine"] || "")} · Beam ${String(o.details["beamNumber"] || "")} · ${Number(o.details["meterProduced"] ?? 0)} m (${Number(o.details["efficiencyPct"] ?? 0)}% eff)${
+                        `Loom ${String(o.details["machine"] || "")} · Beam ${String(o.details["beamNumber"] || "")} · ${Number(o.details["meterProduced"] ?? 0)} mtr (${Number(o.details["efficiencyPct"] ?? 0)}% eff)${
                           linkedTaka ? ` · Taka ${linkedTaka.takaNumber}` : ""
                         }`}
                       {mode === "quality_control" &&
@@ -2431,7 +2620,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 <th className="p-2 text-left">Taka No</th>
                 <th className="p-2 text-left">Quality</th>
                 <th className="p-2 text-left">Loom / Beam</th>
-                <th className="p-2 text-right">Meters</th>
+                <th className="p-2 text-right">mtr</th>
                 <th className="p-2 text-left">Challan No</th>
                 <th className="p-2 text-left">Delivered Party</th>
                 <th className="p-2 text-left">Delivery Date</th>
@@ -2509,7 +2698,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   />
                 </div>
                 <div>
-                  <Label className="text-xs">Produced Meter</Label>
+                  <Label className="text-xs">Produced mtr</Label>
                   <Input
                     type="number"
                     step="0.01"
@@ -2521,7 +2710,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   />
                 </div>
                 <div>
-                  <Label className="text-xs">Target Meter (Shift)</Label>
+                  <Label className="text-xs">Target mtr (Shift)</Label>
                   <Input
                     type="number"
                     step="0.01"
@@ -2533,7 +2722,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   />
                 </div>
                 <div>
-                  <Label className="text-xs">Weight (Kg)</Label>
+                  <Label className="text-xs">Weight (kg)</Label>
                   <Input
                     type="number"
                     step="0.01"
@@ -2563,7 +2752,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         setOpForm((p) => ({ ...p, autoCreateTaka: e.target.checked }))
                       }
                     />
-                    Auto-create Taka & deduct Beam balance meter
+                    Auto-create Taka & deduct Beam balance mtr
                   </label>
                 </div>
               </>
@@ -2588,7 +2777,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     <option value="">-- Select Taka --</option>
                     {takas.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.takaNumber} ({t.meter}m)
+                        {t.takaNumber} ({t.meter} mtr)
                       </option>
                     ))}
                   </select>

@@ -2015,7 +2015,7 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
             <thead className="bg-muted/40 border-b text-muted-foreground">
               <tr>
                 <th className="p-2.5 text-left">HSN Code</th>
-                <th className="p-2.5 text-right">Total Qty / Mtr</th>
+                <th className="p-2.5 text-right">Total Qty / mtr</th>
                 <th className="p-2.5 text-right">Taxable Value</th>
                 <th className="p-2.5 text-right">CGST</th>
                 <th className="p-2.5 text-right">SGST</th>

@@ -1,43 +1,65 @@
 import React, { useEffect, useState } from "react";
 import {
-  Activity,
   ArrowDownLeft,
   ArrowUpRight,
   BarChart3,
   Bell,
   BookOpen,
   Boxes,
+  Building2,
+  Check,
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
+  Cloud,
+  CloudOff,
   DatabaseBackup,
+  Download,
   Factory,
   FileSpreadsheet,
   FileText,
   FolderArchive,
   Layers,
   LayoutDashboard,
+  Loader2,
+  LogOut,
   Menu,
   Moon,
   PackageMinus,
   PackagePlus,
+  Pencil,
+  Plus,
   QrCode,
   Receipt,
+  RefreshCw,
   Repeat,
   ScrollText,
   Settings,
   ShoppingBag,
   Sun,
+  Trash2,
+  Upload,
   Users,
   Warehouse,
   X,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { useERP } from "@/contexts/ERPContext";
 import { PWAInstallButton } from "@/components/PWAInstallButton";
 import { OfflineIndicator } from "@/components/OfflineIndicator";
 import { Button } from "@/components/ui/button";
-import type { MenuModuleId } from "@/types/erp";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import type { CompanyProfile, MenuModuleId } from "@/types/erp";
 
 interface NavItem {
   id: MenuModuleId;
@@ -358,11 +380,132 @@ const MOBILE_CATEGORIES: Array<{
 ];
 
 export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule, children }) => {
-  const { workspace, appPrefs, loadSampleMillData, masters } = useERP();
+  const {
+    workspace,
+    companies,
+    activeCompanyId,
+    activeCompany,
+    switchCompany,
+    saveCompany,
+    deleteCompany,
+    cloudSync,
+    signInSupabase,
+    signUpSupabase,
+    signOutSupabase,
+    syncNowWithSupabase,
+    pushLocalToSupabase,
+    allVouchers,
+    appPrefs,
+    loadSampleMillData,
+    masters,
+  } = useERP();
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
+  const [authBusy, setAuthBusy] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [activeMobileCategory, setActiveMobileCategory] = useState<string | null>(null);
   const [dark, setDark] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [companyModalOpen, setCompanyModalOpen] = useState(false);
+  const [editingCompanyId, setEditingCompanyId] = useState<string | null>(null);
+  const [companyForm, setCompanyForm] = useState({
+    companyName: "",
+    shortName: "",
+    gstin: "",
+    state: "Gujarat",
+    stateCode: "24",
+    financialYear: "2026-2027",
+    phone: "",
+    email: "",
+    address: "",
+    bankName: "",
+    bankAccountNo: "",
+    bankIfsc: "",
+  });
+
+  const openNewCompanyForm = () => {
+    setEditingCompanyId(null);
+    setCompanyForm({
+      companyName: "",
+      shortName: "",
+      gstin: "",
+      state: "Gujarat",
+      stateCode: "24",
+      financialYear: workspace?.financialYear || "2026-2027",
+      phone: "",
+      email: "",
+      address: "",
+      bankName: "",
+      bankAccountNo: "",
+      bankIfsc: "",
+    });
+    setCompanyModalOpen(true);
+  };
+
+  const openEditCompanyForm = (comp: CompanyProfile) => {
+    setEditingCompanyId(comp.id);
+    setCompanyForm({
+      companyName: comp.companyName || "",
+      shortName: comp.shortName || "",
+      gstin: comp.gstin || "",
+      state: comp.state || "Gujarat",
+      stateCode: comp.stateCode || "24",
+      financialYear: comp.financialYear || "2026-2027",
+      phone: comp.phone || "",
+      email: comp.email || "",
+      address: comp.address || "",
+      bankName: comp.bankName || "",
+      bankAccountNo: comp.bankAccountNo || "",
+      bankIfsc: comp.bankIfsc || "",
+    });
+    setCompanyModalOpen(true);
+  };
+
+  const handleSaveCompany = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!companyForm.companyName.trim()) {
+      toast.error("Company name is required");
+      return;
+    }
+    try {
+      await saveCompany(
+        {
+          ...(editingCompanyId ? { id: editingCompanyId } : {}),
+          ...companyForm,
+        },
+        !editingCompanyId,
+      );
+      setEditingCompanyId(null);
+      setCompanyForm({
+        companyName: "",
+        shortName: "",
+        gstin: "",
+        state: "Gujarat",
+        stateCode: "24",
+        financialYear: workspace?.financialYear || "2026-2027",
+        phone: "",
+        email: "",
+        address: "",
+        bankName: "",
+        bankAccountNo: "",
+        bankIfsc: "",
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save company");
+    }
+  };
+
+  const handleDeleteCompany = async (comp: CompanyProfile) => {
+    try {
+      await deleteCompany(comp.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Cannot delete company");
+    }
+  };
+
+  const defaultCompanyId = companies[0]?.id ?? activeCompanyId;
 
   useEffect(() => {
     const saved = typeof window !== "undefined" ? localStorage.getItem("ll_theme") : null;
@@ -508,7 +651,7 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
         })}
       </nav>
 
-      <div className="border-t p-1">
+      <div className="border-t p-1 space-y-1">
         {masters.length === 0 && (
           <Button
             variant="secondary"
@@ -520,14 +663,28 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
             Sample
           </Button>
         )}
-        <div className="px-1">
-          <div className="text-[11px] font-medium truncate">
-            {workspace?.companyName || "LoomLedger"}
+        <button
+          type="button"
+          onClick={() => {
+            openNewCompanyForm();
+            setMobileOpen(false);
+          }}
+          className="w-full rounded-md border bg-muted/40 hover:bg-accent px-1.5 py-1 text-left transition-colors"
+          title="Switch or add company"
+        >
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] font-semibold truncate flex items-center gap-1">
+              <Building2 className="h-3 w-3 shrink-0 text-primary" />
+              {activeCompany.shortName || activeCompany.companyName || "LoomLedger"}
+            </span>
+            <span className="text-[9px] font-semibold text-primary shrink-0">
+              {companies.length} Co
+            </span>
           </div>
           <div className="text-[10px] text-muted-foreground truncate">
-            FY {workspace?.financialYear || "2026-2027"}
+            FY {workspace?.financialYear || "2026-2027"} · Shared Stk/Prd
           </div>
-        </div>
+        </button>
       </div>
     </div>
   );
@@ -577,6 +734,47 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-0.5 rounded-md border border-indigo-200/90 dark:border-indigo-700/70 bg-background/90 px-1 h-7">
+              <Building2 className="h-3 w-3 text-indigo-600 dark:text-indigo-300 shrink-0" />
+              <select
+                aria-label="Select Company"
+                value={activeCompanyId}
+                onChange={(e) => switchCompany(e.target.value)}
+                className="h-6 max-w-[115px] sm:max-w-[175px] bg-transparent text-[11px] font-semibold text-foreground outline-none cursor-pointer truncate"
+              >
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.shortName ? `${c.shortName} - ${c.companyName}` : c.companyName}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={openNewCompanyForm}
+                title="Add or Manage Companies"
+                className="ml-0.5 inline-flex h-5 items-center gap-0.5 rounded bg-primary/10 hover:bg-primary/20 px-1 text-[10px] font-semibold text-primary shrink-0"
+              >
+                <Plus className="h-3 w-3" />
+                <span className="hidden sm:inline">Co</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCloudModalOpen(true)}
+              title="Supabase Cloud Sync"
+              className={`inline-flex h-7 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium shrink-0 transition-colors ${
+                cloudSync.connected
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  : "border-indigo-200/90 bg-background/90 text-muted-foreground hover:text-foreground dark:border-indigo-700/70"
+              }`}
+            >
+              {cloudSync.connected ? (
+                <Cloud className="h-3.5 w-3.5" />
+              ) : (
+                <CloudOff className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden md:inline">{cloudSync.connected ? "Cloud" : "Sync"}</span>
+            </button>
             <PWAInstallButton />
             <Button
               variant="ghost"
@@ -705,9 +903,416 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
         </main>
       </div>
 
+      <Dialog open={companyModalOpen} onOpenChange={setCompanyModalOpen}>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Building2 className="h-4 w-4 text-primary" />
+              Manage Companies ({companies.length})
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Sales, Purchase, Receipt, Payment, Challans, Returns &amp; Accounting are separate for
+              each company. Stock &amp; Production (Beams, Takas, Yarn, Grey) are shared across all
+              companies.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-2 border rounded-md p-2 bg-muted/20 max-h-48 overflow-y-auto">
+            {companies.map((comp) => {
+              const isActive = comp.id === activeCompanyId;
+              const vCount = allVouchers.filter(
+                (v) => (v.companyId || defaultCompanyId) === comp.id,
+              ).length;
+              return (
+                <div
+                  key={comp.id}
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-md border p-2 text-xs ${
+                    isActive ? "border-primary bg-primary/5" : "bg-card"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold flex items-center gap-1.5 flex-wrap">
+                      <span className="truncate">{comp.companyName}</span>
+                      {comp.shortName && (
+                        <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-mono">
+                          {comp.shortName}
+                        </span>
+                      )}
+                      {isActive && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-primary px-1.5 py-0.5 text-[10px] text-primary-foreground">
+                          <Check className="h-2.5 w-2.5" /> Active
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground font-mono">
+                      {comp.gstin || "No GSTIN"} · FY {comp.financialYear || "2026-2027"} · {vCount}{" "}
+                      voucher(s)
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!isActive && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px]"
+                        onClick={() => switchCompany(comp.id)}
+                      >
+                        Select
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="h-7 w-7"
+                      onClick={() => openEditCompanyForm(comp)}
+                      title="Edit Company"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    {companies.length > 1 && (
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7 text-destructive hover:text-destructive"
+                        onClick={() => void handleDeleteCompany(comp)}
+                        title="Delete Company"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <form onSubmit={handleSaveCompany} className="space-y-3 border-t pt-3">
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-semibold">
+                {editingCompanyId ? "Edit Selected Company" : "Add New Company"}
+              </div>
+              {editingCompanyId && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 text-[11px]"
+                  onClick={openNewCompanyForm}
+                >
+                  + New Company
+                </Button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="sm:col-span-2">
+                <Label className="text-[11px]">Company Name *</Label>
+                <Input
+                  value={companyForm.companyName}
+                  onChange={(e) => setCompanyForm((p) => ({ ...p, companyName: e.target.value }))}
+                  placeholder="e.g. Shree Textile Pvt Ltd"
+                  className="h-8 text-xs"
+                  required
+                />
+              </div>
+              <div>
+                <Label className="text-[11px]">Short Name</Label>
+                <Input
+                  value={companyForm.shortName}
+                  onChange={(e) => setCompanyForm((p) => ({ ...p, shortName: e.target.value }))}
+                  placeholder="e.g. STPL"
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-[11px]">GSTIN</Label>
+                <Input
+                  value={companyForm.gstin}
+                  onChange={(e) =>
+                    setCompanyForm((p) => ({ ...p, gstin: e.target.value.toUpperCase() }))
+                  }
+                  placeholder="24AAAAA0000A1Z5"
+                  maxLength={15}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <Label className="text-[11px]">State</Label>
+                <Input
+                  value={companyForm.state}
+                  onChange={(e) => setCompanyForm((p) => ({ ...p, state: e.target.value }))}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-[11px]">State Code &amp; FY</Label>
+                <div className="flex gap-1">
+                  <Input
+                    value={companyForm.stateCode}
+                    onChange={(e) => setCompanyForm((p) => ({ ...p, stateCode: e.target.value }))}
+                    placeholder="24"
+                    className="h-8 w-16 text-xs font-mono"
+                  />
+                  <Input
+                    value={companyForm.financialYear}
+                    onChange={(e) =>
+                      setCompanyForm((p) => ({ ...p, financialYear: e.target.value }))
+                    }
+                    placeholder="2026-2027"
+                    className="h-8 flex-1 text-xs font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <Label className="text-[11px]">Phone</Label>
+                <Input
+                  value={companyForm.phone}
+                  onChange={(e) => setCompanyForm((p) => ({ ...p, phone: e.target.value }))}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-[11px]">Email</Label>
+                <Input
+                  value={companyForm.email}
+                  onChange={(e) => setCompanyForm((p) => ({ ...p, email: e.target.value }))}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <Label className="text-[11px]">Address</Label>
+                <Input
+                  value={companyForm.address}
+                  onChange={(e) => setCompanyForm((p) => ({ ...p, address: e.target.value }))}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-[11px]">Bank Name</Label>
+                <Input
+                  value={companyForm.bankName}
+                  onChange={(e) => setCompanyForm((p) => ({ ...p, bankName: e.target.value }))}
+                  className="h-8 text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-[11px]">Account No / IFSC</Label>
+                <div className="flex gap-1">
+                  <Input
+                    value={companyForm.bankAccountNo}
+                    onChange={(e) =>
+                      setCompanyForm((p) => ({ ...p, bankAccountNo: e.target.value }))
+                    }
+                    placeholder="A/c No"
+                    className="h-8 flex-1 text-xs font-mono"
+                  />
+                  <Input
+                    value={companyForm.bankIfsc}
+                    onChange={(e) =>
+                      setCompanyForm((p) => ({ ...p, bankIfsc: e.target.value.toUpperCase() }))
+                    }
+                    placeholder="IFSC"
+                    className="h-8 w-28 text-xs font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setCompanyModalOpen(false)}
+              >
+                Close
+              </Button>
+              <Button type="submit" size="sm">
+                {editingCompanyId ? "Update Company" : "Add & Switch Company"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Supabase Cloud Sync & Auth Dialog */}
+      <Dialog open={cloudModalOpen} onOpenChange={setCloudModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Cloud className="h-4 w-4 text-primary" />
+              Supabase Cloud Sync (Real-time)
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Sync all companies, vouchers, stock, beams, takas, and accounting entries live across
+              devices using your Supabase database.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 text-xs">
+            <div className="flex items-center justify-between rounded-md border bg-muted/40 p-2.5">
+              <div>
+                <div className="font-semibold">
+                  {cloudSync.connected
+                    ? `Connected · ${cloudSync.userEmail || "Signed In"}`
+                    : cloudSync.configured
+                      ? "Ready to sign in"
+                      : "Environment setup needed"}
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  {cloudSync.connected
+                    ? cloudSync.realtimeLive
+                      ? "Real-time updates active across all tables"
+                      : "Connected — connecting real-time channel..."
+                    : cloudSync.configured
+                      ? "Sign in with your Supabase Auth email and password"
+                      : "Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in Secrets/Env"}
+                </div>
+              </div>
+              {cloudSync.syncing && <Loader2 className="h-4 w-4 animate-spin text-primary" />}
+            </div>
+
+            {cloudSync.error && (
+              <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2 text-[11px] text-destructive">
+                {cloudSync.error}
+              </div>
+            )}
+
+            {!cloudSync.configured && (
+              <div className="rounded-md border border-dashed p-3 space-y-2 text-[11px] text-muted-foreground">
+                <p>
+                  For security, API keys are configured in environment settings (never entered in
+                  the browser). Add these variables and reload:
+                </p>
+                <div className="font-mono text-[10px] rounded bg-muted p-2 space-y-0.5 text-foreground">
+                  <div>VITE_SUPABASE_URL</div>
+                  <div>VITE_SUPABASE_PUBLISHABLE_KEY</div>
+                  <div>SUPABASE_SECRET_KEY (server only)</div>
+                </div>
+                <p>
+                  Until then, your data continues saving safely in local browser storage so you can
+                  keep working offline.
+                </p>
+              </div>
+            )}
+
+            {cloudSync.configured && !cloudSync.connected && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setAuthBusy(true);
+                  try {
+                    if (authMode === "signin") {
+                      await signInSupabase(authEmail, authPassword);
+                    } else {
+                      await signUpSupabase(authEmail, authPassword);
+                    }
+                    setAuthPassword("");
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : "Authentication failed");
+                  } finally {
+                    setAuthBusy(false);
+                  }
+                }}
+                className="space-y-2.5"
+              >
+                <div>
+                  <Label className="text-[11px]">Email</Label>
+                  <Input
+                    type="email"
+                    required
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    placeholder="you@company.com"
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[11px]">Password</Label>
+                  <Input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder="Minimum 6 characters"
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div className="flex items-center justify-between pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setAuthMode((m) => (m === "signin" ? "signup" : "signin"))}
+                    className="text-[11px] text-primary hover:underline"
+                  >
+                    {authMode === "signin" ? "Create new account" : "Already have an account?"}
+                  </button>
+                  <Button type="submit" size="sm" disabled={authBusy} className="h-8 text-xs">
+                    {authBusy && <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />}
+                    {authMode === "signin" ? "Sign In & Sync" : "Sign Up"}
+                  </Button>
+                </div>
+              </form>
+            )}
+
+            {cloudSync.connected && (
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 text-xs gap-1"
+                  disabled={cloudSync.syncing}
+                  onClick={() => void syncNowWithSupabase()}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> Pull Latest
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 text-xs gap-1"
+                  disabled={cloudSync.syncing}
+                  onClick={() => void pushLocalToSupabase()}
+                >
+                  <Upload className="h-3.5 w-3.5" /> Upload Local
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="col-span-2 h-8 text-xs gap-1 text-destructive hover:text-destructive"
+                  onClick={() => void signOutSupabase()}
+                >
+                  <LogOut className="h-3.5 w-3.5" /> Sign Out
+                </Button>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between border-t pt-2.5">
+              <a
+                href="/loomledger_supabase_schema.sql"
+                download="loomledger_supabase_schema.sql"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+              >
+                <Download className="h-3.5 w-3.5" /> Download SQL Setup Script
+              </a>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs"
+                onClick={() => setCloudModalOpen(false)}
+              >
+                Close
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
       <OfflineIndicator />
     </div>
   );
 };
-
-export { Activity };

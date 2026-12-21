@@ -313,7 +313,7 @@ export function buildChallanPdfFile(
       doc.setFontSize(7.2);
       doc.setTextColor(...accentRgb);
       doc.text("Srl", cx + srlW / 2, gridY + 3.3, { align: "center" });
-      doc.text("Meters", cx + srlW + (pairW - srlW) - 1.5, gridY + 3.3, { align: "right" });
+      doc.text("mtr", cx + srlW + (pairW - srlW) - 1.5, gridY + 3.3, { align: "right" });
     }
 
     // Meter rows: strictly NORMAL regular weight and dark ink (never bold/coloured)
@@ -365,7 +365,7 @@ export function buildChallanPdfFile(
     doc.text(String(totalTaka), left + 24, sumY + 3.9);
 
     doc.setTextColor(...accentRgb);
-    doc.text("Total Mtrs :", left + 52, sumY + 3.9);
+    doc.text("Total mtr :", left + 52, sumY + 3.9);
     doc.setTextColor(...tealRgb);
     doc.text(formatNumber(totalMtrs), left + 74, sumY + 3.9);
 
@@ -529,13 +529,13 @@ export function buildVoucherPdfFile(
       styles: { fontSize: isThermal ? 6.5 : 8, cellPadding: isThermal ? 1 : 2 },
       headStyles: { fillColor: accentRgb, textColor: [255, 255, 255], fontStyle: "bold" },
       head: isThermal
-        ? [["Item", "Qty/Mtr", "Rate", "Amt"]]
-        : [["#", "Description", "HSN", "Qty / Mtr", "Rate", "GST%", "Amount"]],
+        ? [["Item", "Qty/mtr", "Rate", "Amt"]]
+        : [["#", "Description", "HSN", "Qty / mtr", "Rate", "GST%", "Amount"]],
       body: lineItems.map((it) =>
         isThermal
           ? [
               it.itemName,
-              it.meter > 0 ? `${it.meter}m` : `${it.qty}`,
+              it.meter > 0 ? `${it.meter} mtr` : `${it.qty}`,
               formatNumber(it.rate),
               formatNumber(it.netAmount),
             ]
@@ -545,7 +545,7 @@ export function buildVoucherPdfFile(
                 .filter(Boolean)
                 .join(" · "),
               it.hsn || "—",
-              it.meter > 0 ? `${formatNumber(it.meter)} m` : `${formatNumber(it.qty)} ${it.unit}`,
+              it.meter > 0 ? `${formatNumber(it.meter)} mtr` : `${formatNumber(it.qty)} ${it.unit}`,
               formatNumber(it.rate),
               `${it.gstRate}%`,
               formatNumber(it.netAmount),

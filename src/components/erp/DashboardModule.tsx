@@ -16,7 +16,13 @@ import {
 } from "recharts";
 
 import { useERP } from "@/contexts/ERPContext";
-import { buildItemWiseYarnAndGreySummary, formatINR, formatNumber, round2 } from "@/lib/erp-math";
+import {
+  buildItemWiseYarnAndGreySummary,
+  formatINR,
+  formatNumber,
+  formatUnitLabel,
+  round2,
+} from "@/lib/erp-math";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import type { MenuModuleId } from "@/types/erp";
@@ -106,8 +112,18 @@ const PRODUCTION_CARD_COLORS = [
 export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void }> = ({
   onNavigate,
 }) => {
-  const { masters, vouchers, beams, takas, stockLedger, ledgerEntries, operations, itemStockMap } =
-    useERP();
+  const {
+    activeCompany,
+    companies,
+    masters,
+    vouchers,
+    beams,
+    takas,
+    stockLedger,
+    ledgerEntries,
+    operations,
+    itemStockMap,
+  } = useERP();
 
   const [mounted, setMounted] = useState(false);
   const [today, setToday] = useState("");
@@ -231,9 +247,29 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
       else if (min > 0 && qty < min) lowStock++;
     }
 
-    const totalTakaStock = takas.filter((t) =>
+    const inStockTakas = takas.filter((t) =>
       ["In Stock", "Approved", "Produced", "Quality Checking"].includes(t.status),
-    ).length;
+    );
+    const totalTakaStock = inStockTakas.length;
+    const totalTakaStockMeters = round2(inStockTakas.reduce((s, t) => s + Number(t.meter || 0), 0));
+    const totalTakaStockWeight = round2(
+      inStockTakas.reduce((s, t) => s + Number(t.netWeight || 0), 0),
+    );
+    const takaQualityMap = new Map<
+      string,
+      { quality: string; count: number; meters: number; weight: number }
+    >();
+    for (const t of inStockTakas) {
+      const qName = (t.quality || "General").trim() || "General";
+      const key = qName.toLowerCase();
+      const prev = takaQualityMap.get(key) ?? { quality: qName, count: 0, meters: 0, weight: 0 };
+      prev.count += 1;
+      prev.meters = round2(prev.meters + Number(t.meter || 0));
+      prev.weight = round2(prev.weight + Number(t.netWeight || 0));
+      takaQualityMap.set(key, prev);
+    }
+    const takaStockByQuality = [...takaQualityMap.values()].sort((a, b) => b.meters - a.meters);
+
     const totalBeamStock = beams.filter((b) =>
       ["New", "Ready", "Issued", "Running"].includes(b.status),
     ).length;
@@ -253,6 +289,9 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
       greyStock,
       greyUsed,
       totalTakaStock,
+      totalTakaStockMeters,
+      totalTakaStockWeight,
+      takaStockByQuality,
       totalBeamStock,
       stockValue: round2(stockValue),
       lowStock,
@@ -422,7 +461,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         ref: v.voucherNumber,
         party: v.partyName || "-",
         amount: v.details?.["totalMeters"]
-          ? `${String(v.details?.["quality"] || "Challan")} · ${formatNumber(Number(v.details["totalMeters"]))} m`
+          ? `${String(v.details?.["quality"] || "Challan")} · ${formatNumber(Number(v.details["totalMeters"]))} mtr`
           : String(v.details?.["quality"] || "Delivery Challan"),
         status: v.status,
       }));
@@ -447,7 +486,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
         date: o.opDate,
         ref: o.refNumber,
         party: String(o.details?.["machineNumber"] || "-"),
-        amount: `${formatNumber(Number(o.details?.["meterProduced"] ?? 0))} m`,
+        amount: `${formatNumber(Number(o.details?.["meterProduced"] ?? 0))} mtr`,
         status: o.status,
       }));
     return sortDesc(rangeStockLedger).map((sl) => ({
@@ -532,7 +571,8 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
       <section className="flex flex-col gap-[6px]">
         <div className="flex items-center justify-between px-[4px]">
           <h2 className="text-xs sm:text-sm font-bold text-foreground">
-            Finance · {PRESET_LABELS[preset]}
+            Finance · {activeCompany.shortName || activeCompany.companyName} ·{" "}
+            {PRESET_LABELS[preset]}
           </h2>
           <span className="text-[10px] sm:text-xs text-muted-foreground font-mono tabular-nums">
             {range.from} / {range.to}
@@ -564,16 +604,22 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
 
       {/* Section B: Stock & Inventory Cards */}
       <section className="flex flex-col gap-[6px]">
-        <h2 className="text-xs sm:text-sm font-bold text-foreground px-[4px]">
-          Stock &amp; Inventory
-        </h2>
+        <div className="flex items-center justify-between px-[4px]">
+          <h2 className="text-xs sm:text-sm font-bold text-foreground">Stock &amp; Inventory</h2>
+          {companies.length > 1 && (
+            <span className="text-[10px] font-medium text-muted-foreground">
+              Shared across all {companies.length} companies
+            </span>
+          )}
+        </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6 gap-[8px]">
           {[
             ["Yarn Stk", `${formatNumber(inventory.yarnStock)} kg`],
             ["Yarn Use", `${formatNumber(inventory.yarnUsed)} kg`],
-            ["Grey Stk", `${formatNumber(inventory.greyStock)} m`],
-            ["Grey Use", `${formatNumber(inventory.greyUsed)} m`],
-            ["Taka", `${inventory.totalTakaStock} pcs`],
+            ["Grey Stk", `${formatNumber(inventory.greyStock)} mtr`],
+            ["Grey Use", `${formatNumber(inventory.greyUsed)} mtr`],
+            ["Taka mtr", `${formatNumber(inventory.totalTakaStockMeters)} mtr`],
+            ["Taka Cnt", `${inventory.totalTakaStock}`],
             ["Beam", `${inventory.totalBeamStock}`],
             ["Value", formatINR(inventory.stockValue)],
             ["Low Stk", `${inventory.lowStock}`],
@@ -598,13 +644,20 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
 
       {/* Section C: Production Cards */}
       <section className="flex flex-col gap-[6px]">
-        <h2 className="text-xs sm:text-sm font-bold text-foreground px-[4px]">
-          Production · {PRESET_LABELS[preset]}
-        </h2>
+        <div className="flex items-center justify-between px-[4px]">
+          <h2 className="text-xs sm:text-sm font-bold text-foreground">
+            Production · {PRESET_LABELS[preset]}
+          </h2>
+          {companies.length > 1 && (
+            <span className="text-[10px] font-medium text-muted-foreground">
+              Shared across all {companies.length} companies
+            </span>
+          )}
+        </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-[8px]">
           {[
-            ["Prod", `${formatNumber(production.periodProd)} m`],
-            ["Tot Mtr", `${formatNumber(production.totalMeterProduced)} m`],
+            ["Prod", `${formatNumber(production.periodProd)} mtr`],
+            ["Tot mtr", `${formatNumber(production.totalMeterProduced)} mtr`],
             ["Takas", `${production.totalTakaProduced}`],
             ["Looms", `${production.activeMachines}`],
             ["Run Bm", `${production.activeBeams}`],
@@ -670,11 +723,12 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
                         </div>
                       </td>
                       <td className="py-0.5 px-1 text-right font-mono tabular-nums whitespace-nowrap">
-                        {formatNumber(round2(row.opening + row.received))} {row.unit}
+                        {formatNumber(round2(row.opening + row.received))}{" "}
+                        {formatUnitLabel(row.unit)}
                       </td>
                       <td className="py-0.5 px-1 text-right font-mono tabular-nums text-amber-600 whitespace-nowrap">
                         <div>
-                          {formatNumber(row.used)} {row.unit}
+                          {formatNumber(row.used)} {formatUnitLabel(row.unit)}
                         </div>
                         {row.usedRefs.length > 0 && (
                           <div className="text-[9px] text-muted-foreground truncate max-w-[100px] ml-auto">
@@ -687,7 +741,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
                           row.available <= 0 ? "text-destructive" : "text-emerald-600"
                         }`}
                       >
-                        {formatNumber(row.available)} {row.unit}
+                        {formatNumber(row.available)} {formatUnitLabel(row.unit)}
                       </td>
                     </tr>
                   ))
@@ -740,11 +794,12 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
                         </div>
                       </td>
                       <td className="py-0.5 px-1 text-right font-mono tabular-nums whitespace-nowrap">
-                        {formatNumber(round2(row.opening + row.received))} {row.unit}
+                        {formatNumber(round2(row.opening + row.received))}{" "}
+                        {formatUnitLabel(row.unit)}
                       </td>
                       <td className="py-0.5 px-1 text-right font-mono tabular-nums text-amber-600 whitespace-nowrap">
                         <div>
-                          {formatNumber(row.used)} {row.unit}
+                          {formatNumber(row.used)} {formatUnitLabel(row.unit)}
                         </div>
                         {row.usedRefs.length > 0 && (
                           <div className="text-[9px] text-muted-foreground truncate max-w-[100px] ml-auto">
@@ -757,12 +812,83 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
                           row.available <= 0 ? "text-destructive" : "text-emerald-600"
                         }`}
                       >
-                        {formatNumber(row.available)} {row.unit}
+                        {formatNumber(row.available)} {formatUnitLabel(row.unit)}
                       </td>
                     </tr>
                   ))
                 )}
               </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section className="lg:col-span-2 rounded-xl border border-cyan-200 dark:border-cyan-800/60 bg-gradient-to-br from-cyan-50/90 to-sky-50/60 dark:from-cyan-950/35 dark:to-sky-950/20 p-[10px] flex flex-col gap-[6px] shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-200/80 dark:border-cyan-800/50 pb-[4px]">
+            <h2 className="text-xs font-bold text-cyan-900 dark:text-cyan-200">
+              Taka Production Stock · {inventory.totalTakaStock} Taka ·{" "}
+              {formatNumber(inventory.totalTakaStockMeters)} mtr
+            </h2>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-5 text-[10px] px-1"
+              onClick={() => onNavigate("stock")}
+            >
+              Stock Table
+            </Button>
+          </div>
+          <div className="overflow-x-auto max-h-48 overflow-y-auto">
+            <table className="w-full text-[10px]">
+              <thead>
+                <tr className="border-b text-left text-muted-foreground">
+                  <th className="py-0.5 pr-1 font-medium">Quality</th>
+                  <th className="py-0.5 px-1 text-right font-medium">Taka Count</th>
+                  <th className="py-0.5 px-1 text-right font-medium">Total mtr</th>
+                  <th className="py-0.5 pl-1 text-right font-medium">Net Wt (kg)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {inventory.takaStockByQuality.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="py-2 text-center text-muted-foreground">
+                      No in-stock takas yet.
+                    </td>
+                  </tr>
+                ) : (
+                  inventory.takaStockByQuality.map((row) => (
+                    <tr key={row.quality} className="hover:bg-muted/30">
+                      <td className="py-0.5 pr-1 font-medium text-foreground truncate max-w-[200px]">
+                        {row.quality}
+                      </td>
+                      <td className="py-0.5 px-1 text-right font-mono tabular-nums font-semibold">
+                        {row.count}
+                      </td>
+                      <td className="py-0.5 px-1 text-right font-mono tabular-nums font-semibold text-cyan-700 dark:text-cyan-300 whitespace-nowrap">
+                        {formatNumber(row.meters)} mtr
+                      </td>
+                      <td className="py-0.5 pl-1 text-right font-mono tabular-nums whitespace-nowrap">
+                        {formatNumber(row.weight)} kg
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              {inventory.takaStockByQuality.length > 0 && (
+                <tfoot>
+                  <tr className="border-t-2 font-bold bg-cyan-100/50 dark:bg-cyan-900/30">
+                    <td className="py-1 pr-1">Total</td>
+                    <td className="py-1 px-1 text-right font-mono tabular-nums">
+                      {inventory.totalTakaStock}
+                    </td>
+                    <td className="py-1 px-1 text-right font-mono tabular-nums whitespace-nowrap">
+                      {formatNumber(inventory.totalTakaStockMeters)} mtr
+                    </td>
+                    <td className="py-1 pl-1 text-right font-mono tabular-nums whitespace-nowrap">
+                      {formatNumber(inventory.totalTakaStockWeight)} kg
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         </section>
@@ -875,7 +1001,7 @@ export const DashboardModule: React.FC<{ onNavigate: (id: MenuModuleId) => void 
                   <YAxis tick={{ fontSize: 10 }} width={42} />
                   <Tooltip />
                   <Legend wrapperStyle={{ fontSize: 10 }} />
-                  <Bar dataKey="meters" name="Prod (m)" fill="#2563EB" />
+                  <Bar dataKey="meters" name="Prod (mtr)" fill="#2563EB" />
                   <Bar dataKey="stockIn" name="In" fill="#16A34A" />
                   <Bar dataKey="stockOut" name="Out" fill="#D97706" />
                 </BarChart>

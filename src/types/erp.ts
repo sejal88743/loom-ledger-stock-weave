@@ -49,8 +49,8 @@ export type MasterType =
   | "company";
 
 export const TEXTILE_UNITS = [
-  "Meter",
-  "Kilogram",
+  "mtr",
+  "kg",
   "Piece",
   "Taka",
   "Beam",
@@ -152,6 +152,25 @@ export interface AppPreferences {
   };
 }
 
+export interface CompanyProfile {
+  id: string;
+  companyName: string;
+  shortName?: string;
+  gstin?: string;
+  state?: string;
+  stateCode?: string;
+  address?: string;
+  phone?: string;
+  email?: string;
+  financialYear?: string;
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
+  invoiceTerms?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface Workspace {
   id: string;
   ownerId: string;
@@ -243,6 +262,7 @@ export interface VoucherRecord {
   id: string;
   workspaceId: string;
   ownerId: string;
+  companyId?: string;
   voucherType: VoucherType;
   voucherNumber: string;
   voucherDate: string;
@@ -317,6 +337,7 @@ export interface LedgerEntry {
   id: string;
   workspaceId: string;
   ownerId: string;
+  companyId?: string;
   entryDate: string;
   voucherType: string;
   voucherNumber: string;

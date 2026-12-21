@@ -43,6 +43,36 @@ export function calculateTakaAverageWet(weight: number, meter: number): number {
   return round2((weight / meter) * 1000);
 }
 
+export function isMeterUnit(unit?: unknown): boolean {
+  const lower = String(unit ?? "")
+    .trim()
+    .toLowerCase();
+  return (
+    lower === "meter" ||
+    lower === "meters" ||
+    lower === "metre" ||
+    lower === "metres" ||
+    lower === "mtr" ||
+    lower === "mtrs" ||
+    lower === "m"
+  );
+}
+
+export function isKgUnit(unit?: unknown): boolean {
+  const lower = String(unit ?? "")
+    .trim()
+    .toLowerCase();
+  return lower === "kilogram" || lower === "kilograms" || lower === "kg" || lower === "kgs";
+}
+
+export function formatUnitLabel(unit?: unknown): string {
+  const raw = String(unit ?? "").trim();
+  if (!raw) return "mtr";
+  if (isKgUnit(raw)) return "kg";
+  if (isMeterUnit(raw)) return "mtr";
+  return raw;
+}
+
 export function computeLineItemAmounts(
   item: Partial<VoucherLineItem>,
   isInterstate: boolean,
@@ -53,9 +83,9 @@ export function computeLineItemAmounts(
   const weight = Number(item.weight ?? 0);
   const rate = Number(item.rate ?? 0);
   const basisQty =
-    meter > 0 && item.unit === "Meter"
+    meter > 0 && isMeterUnit(item.unit)
       ? meter
-      : weight > 0 && item.unit === "Kilogram"
+      : weight > 0 && isKgUnit(item.unit)
         ? weight
         : qty > 0
           ? qty
@@ -89,7 +119,7 @@ export function computeLineItemAmounts(
     takaId: item.takaId ? String(item.takaId) : "",
     beamNumber: item.beamNumber ? String(item.beamNumber) : "",
     beamId: item.beamId ? String(item.beamId) : "",
-    unit: String(item.unit ?? "Meter"),
+    unit: formatUnitLabel(item.unit ?? "mtr"),
     qty,
     meter,
     weight,
@@ -187,6 +217,7 @@ export function buildDoubleEntryPostings(params: {
     id: `${voucherId}_le_${seq}`,
     workspaceId,
     ownerId,
+    ...(voucher.companyId ? { companyId: voucher.companyId } : {}),
     entryDate,
     voucherType,
     voucherNumber,
@@ -733,9 +764,9 @@ export function buildStockLedgerMovements(params: {
   for (const item of items) {
     if (!item.itemId && !item.itemName) continue;
     const qty = Number(
-      item.meter > 0 && item.unit === "Meter"
+      item.meter > 0 && isMeterUnit(item.unit)
         ? item.meter
-        : item.weight > 0 && item.unit === "Kilogram"
+        : item.weight > 0 && isKgUnit(item.unit)
           ? item.weight
           : item.qty || item.meter || item.weight || 0,
     );
@@ -884,16 +915,16 @@ export function buildItemWiseYarnAndGreySummary(
     if (c.includes("finished")) return null;
     if (c.includes("yarn") || c.includes("cone") || c.includes("beam")) return "yarn";
     if (c.includes("grey") || c.includes("taka")) return "grey";
-    if (u === "kilogram" || u === "cone" || u === "box" || u === "bag") return "yarn";
-    if (u === "meter" || u === "taka") return "grey";
+    if (isKgUnit(u) || u === "cone" || u === "box" || u === "bag") return "yarn";
+    if (isMeterUnit(u) || u === "taka") return "grey";
     return null;
   };
 
   for (const m of masters) {
     if (m.masterType !== "item") continue;
     const cat = String(m.details?.["category"] || m.subType || "");
-    const unit = String(
-      m.details?.["unit"] || (cat.toLowerCase().includes("yarn") ? "Kilogram" : "Meter"),
+    const unit = formatUnitLabel(
+      m.details?.["unit"] || (cat.toLowerCase().includes("yarn") ? "kg" : "mtr"),
     );
     const grp = classifyGroup(cat, unit);
     if (!grp) continue;
@@ -929,7 +960,7 @@ export function buildItemWiseYarnAndGreySummary(
         itemCode: "",
         itemName: sl.itemName || (grp === "yarn" ? "Yarn Item" : "Grey Fabric"),
         category: sl.category || (grp === "yarn" ? "Yarn Stock" : "Grey Fabric Stock"),
-        unit: unit || (grp === "yarn" ? "Kilogram" : "Meter"),
+        unit: formatUnitLabel(unit || (grp === "yarn" ? "kg" : "mtr")),
         opening: 0,
         received: 0,
         used: 0,

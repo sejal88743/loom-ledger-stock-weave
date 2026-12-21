@@ -3,6 +3,7 @@ import "./lib/error-capture";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { handleScanDocumentRequest } from "./lib/scan-document-handler";
+import { handleSupabaseStatusRequest } from "./lib/supabase-server-handler";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -54,6 +55,9 @@ export default {
       const url = new URL(request.url);
       if (url.pathname === "/api/scan-document") {
         return await handleScanDocumentRequest(request);
+      }
+      if (url.pathname === "/api/supabase-status") {
+        return handleSupabaseStatusRequest();
       }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);

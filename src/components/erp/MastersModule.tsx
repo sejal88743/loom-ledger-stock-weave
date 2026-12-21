@@ -22,6 +22,7 @@ import {
   formatNumber,
   normalizeGSTIN,
   resolvePartyWhatsAppNumber,
+  formatUnitLabel,
   round2,
   validateGSTIN,
 } from "@/lib/erp-math";
@@ -58,7 +59,7 @@ const OTHER_MASTERS: MasterDef[] = [
       { key: "ply", label: "Ply / Twist" },
       { key: "hsn", label: "HSN Code" },
       { key: "gstRate", label: "GST %", type: "number" },
-      { key: "rate", label: "Std Rate / Kg", type: "number" },
+      { key: "rate", label: "Std Rate / kg", type: "number" },
     ],
   },
   {
@@ -68,7 +69,7 @@ const OTHER_MASTERS: MasterDef[] = [
     fields: [
       { key: "quality", label: "Beam Quality" },
       { key: "totalEnds", label: "Total Ends", type: "number" },
-      { key: "stdLength", label: "Standard Meter", type: "number" },
+      { key: "stdLength", label: "Standard mtr", type: "number" },
       { key: "yarnCount", label: "Warp Yarn Count" },
     ],
   },
@@ -191,7 +192,7 @@ const OTHER_MASTERS: MasterDef[] = [
     label: "Unit Master",
     prefix: "UNT",
     fields: [
-      { key: "symbol", label: "UQC / Symbol (MTR/KGS/PCS)" },
+      { key: "symbol", label: "UQC / Symbol (mtr/kg/PCS)" },
       { key: "decimals", label: "Decimal Places", type: "number" },
     ],
   },
@@ -202,7 +203,7 @@ const OTHER_MASTERS: MasterDef[] = [
     fields: [
       { key: "reedPick", label: "Reed x Pick" },
       { key: "gsm", label: "Target GSM", type: "number" },
-      { key: "stdRate", label: "Std Rate / Mtr", type: "number" },
+      { key: "stdRate", label: "Std Rate / mtr", type: "number" },
     ],
   },
   {
@@ -329,7 +330,7 @@ export const MastersModule: React.FC = () => {
     } else if (selectedType === "item") {
       setDetails({
         category: "Grey Fabric Stock",
-        unit: "Meter",
+        unit: "mtr",
         gstRate: 5,
         purchaseRate: 0,
         salesRate: 0,
@@ -561,7 +562,7 @@ export const MastersModule: React.FC = () => {
           String(m.details["quality"] ?? ""),
           String(m.details["design"] ?? ""),
           String(m.details["hsn"] ?? ""),
-          String(m.details["unit"] ?? "Meter"),
+          formatUnitLabel(m.details["unit"] ?? "mtr"),
           Number(m.details["gstRate"] ?? 0),
           Number(m.details["purchaseRate"] ?? 0),
           Number(m.details["salesRate"] ?? 0),
@@ -885,7 +886,7 @@ export const MastersModule: React.FC = () => {
                       </td>
                       <td className="p-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                         {formatNumber(itemStockMap.get(m.id) ?? 0)}{" "}
-                        {String(m.details["unit"] ?? "Meter")}
+                        {formatUnitLabel(m.details["unit"] ?? "mtr")}
                       </td>
                     </>
                   )}
@@ -1218,7 +1219,7 @@ export const MastersModule: React.FC = () => {
                   <div>
                     <Label className="text-xs">Unit</Label>
                     <select
-                      value={String(details["unit"] ?? "Meter")}
+                      value={formatUnitLabel(details["unit"] ?? "mtr")}
                       onChange={(e) => setDet("unit", e.target.value)}
                       className="h-8 w-full rounded-md border bg-background px-2 text-xs"
                     >
