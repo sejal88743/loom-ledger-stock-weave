@@ -28,6 +28,9 @@
 
 create extension if not exists pgcrypto;
 
+-- -----------------------------------------------------------------------------
+-- Utility trigger function for automatic updated_at timestamps
+-- -----------------------------------------------------------------------------
 create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
@@ -38,6 +41,9 @@ begin
 end;
 $$;
 
+-- -----------------------------------------------------------------------------
+-- 1. WORKSPACES & SYNCED APP PREFERENCES
+-- -----------------------------------------------------------------------------
 create table if not exists public.workspaces (
   id text primary key default ('ws_' || replace(gen_random_uuid()::text, '-', '')),
   owner_id text not null,
@@ -65,13 +71,17 @@ create table if not exists public.workspaces (
 );
 
 alter table public.workspaces
-  add column if not exists active_company_id text default 'comp_main';
+  add column if not exists active_company_id text default 'comp_main',
+  add column if not exists app_preferences jsonb not null default '{}'::jsonb;
 
 drop trigger if exists trg_workspaces_updated_at on public.workspaces;
 create trigger trg_workspaces_updated_at
   before update on public.workspaces
   for each row execute function public.set_updated_at();
 
+-- -----------------------------------------------------------------------------
+-- 2. COMPANIES (Multi-Company Profiles — separate trade/accounting per company)
+-- -----------------------------------------------------------------------------
 create table if not exists public.companies (
   id text primary key default ('comp_' || replace(gen_random_uuid()::text, '-', '')),
   workspace_id text not null references public.workspaces(id) on delete cascade,
@@ -100,6 +110,9 @@ create trigger trg_companies_updated_at
   before update on public.companies
   for each row execute function public.set_updated_at();
 
+-- -----------------------------------------------------------------------------
+-- 3. STAFF MEMBERS (RBAC)
+-- -----------------------------------------------------------------------------
 create table if not exists public.staff_members (
   workspace_id text not null references public.workspaces(id) on delete cascade,
   uid text not null,
@@ -122,6 +135,9 @@ create trigger trg_staff_updated_at
   before update on public.staff_members
   for each row execute function public.set_updated_at();
 
+-- -----------------------------------------------------------------------------
+-- 4. MASTERS (Shared across all companies in the workspace)
+-- -----------------------------------------------------------------------------
 create table if not exists public.masters (
   id text primary key default ('mst_' || replace(gen_random_uuid()::text, '-', '')),
   workspace_id text not null references public.workspaces(id) on delete cascade,
@@ -136,6 +152,7 @@ create table if not exists public.masters (
   updated_at timestamptz not null default now()
 );
 
+-- Drop narrow check constraint if an older version of the table existed
 do $$
 begin
   if exists (
@@ -166,6 +183,9 @@ create trigger trg_masters_updated_at
   before update on public.masters
   for each row execute function public.set_updated_at();
 
+-- -----------------------------------------------------------------------------
+-- 5. VOUCHERS (Per-company Sales, Purchase, Receipt, Payment, Challans, etc.)
+-- -----------------------------------------------------------------------------
 create table if not exists public.vouchers (
   id text primary key default ('vch_' || replace(gen_random_uuid()::text, '-', '')),
   workspace_id text not null references public.workspaces(id) on delete cascade,
@@ -204,7 +224,19 @@ create table if not exists public.vouchers (
 );
 
 alter table public.vouchers
-  add column if not exists company_id text default 'comp_main';
+  add column if not exists company_id text default 'comp_main',
+  add column if not exists broker_name text default '',
+  add column if not exists note_origin text,
+  add column if not exists ref_bill_id text,
+  add column if not exists ref_bill_no text default '',
+  add column if not exists note_reason text default '',
+  add column if not exists interest_status text not null default 'none',
+  add column if not exists interest_rate_pct numeric(6,2) not null default 1.50,
+  add column if not exists interest_amount numeric(14,2) not null default 0,
+  add column if not exists interest_paid_amount numeric(14,2) not null default 0,
+  add column if not exists overdue_days integer not null default 0,
+  add column if not exists items jsonb not null default '[]'::jsonb,
+  add column if not exists details jsonb not null default '{}'::jsonb;
 
 do $$
 begin
@@ -237,6 +269,9 @@ create trigger trg_vouchers_updated_at
   before update on public.vouchers
   for each row execute function public.set_updated_at();
 
+-- -----------------------------------------------------------------------------
+-- 6. BEAMS (Shared Stock & Production Pool across all companies)
+-- -----------------------------------------------------------------------------
 create table if not exists public.beams (
   id text primary key default ('beam_' || replace(gen_random_uuid()::text, '-', '')),
   workspace_id text not null references public.workspaces(id) on delete cascade,
@@ -256,7 +291,9 @@ create table if not exists public.beams (
 );
 
 alter table public.beams
-  add column if not exists godown text default '';
+  add column if not exists gross_weight numeric(14,3) not null default 0,
+  add column if not exists godown text default '',
+  add column if not exists details jsonb not null default '{}'::jsonb;
 
 do $$
 begin
@@ -284,6 +321,9 @@ create trigger trg_beams_updated_at
   before update on public.beams
   for each row execute function public.set_updated_at();
 
+-- -----------------------------------------------------------------------------
+-- 7. TAKAS (Shared Taka Production Stock — mtr & kg across all companies)
+-- -----------------------------------------------------------------------------
 create table if not exists public.takas (
   id text primary key default ('taka_' || replace(gen_random_uuid()::text, '-', '')),
   workspace_id text not null references public.workspaces(id) on delete cascade,
@@ -305,7 +345,10 @@ create table if not exists public.takas (
 );
 
 alter table public.takas
-  add column if not exists godown text default '';
+  add column if not exists gross_weight numeric(14,3) not null default 0,
+  add column if not exists average_wet numeric(14,2) not null default 0,
+  add column if not exists godown text default '',
+  add column if not exists details jsonb not null default '{}'::jsonb;
 
 do $$
 begin
@@ -335,6 +378,9 @@ create trigger trg_takas_updated_at
   before update on public.takas
   for each row execute function public.set_updated_at();
 
+-- -----------------------------------------------------------------------------
+-- 8. STOCK LEDGER (Shared Stock Pool — tracks company inside details/company_id)
+-- -----------------------------------------------------------------------------
 create table if not exists public.stock_ledger (
   id text primary key default ('sl_' || replace(gen_random_uuid()::text, '-', '')),
   workspace_id text not null references public.workspaces(id) on delete cascade,
@@ -358,11 +404,15 @@ create table if not exists public.stock_ledger (
 
 alter table public.stock_ledger
   add column if not exists company_id text default '',
-  add column if not exists godown text default 'Main Godown';
+  add column if not exists godown text default 'Main Godown',
+  add column if not exists details jsonb not null default '{}'::jsonb;
 
 create index if not exists idx_stock_ledger_ws_item on public.stock_ledger(workspace_id, item_id);
 create index if not exists idx_stock_ledger_ws_date on public.stock_ledger(workspace_id, entry_date desc);
 
+-- -----------------------------------------------------------------------------
+-- 9. DOUBLE-ENTRY ACCOUNTING LEDGER (Per-Company)
+-- -----------------------------------------------------------------------------
 create table if not exists public.ledger_entries (
   id text primary key default ('le_' || replace(gen_random_uuid()::text, '-', '')),
   workspace_id text not null references public.workspaces(id) on delete cascade,
@@ -385,12 +435,16 @@ create table if not exists public.ledger_entries (
 
 alter table public.ledger_entries
   add column if not exists company_id text default 'comp_main',
-  add column if not exists party_id text default '';
+  add column if not exists party_id text default '',
+  add column if not exists reconciled boolean not null default false;
 
 create index if not exists idx_ledger_entries_ws_company on public.ledger_entries(workspace_id, company_id);
 create index if not exists idx_ledger_entries_ws_date on public.ledger_entries(workspace_id, entry_date desc);
 create index if not exists idx_ledger_entries_ws_acct on public.ledger_entries(workspace_id, account_code);
 
+-- -----------------------------------------------------------------------------
+-- 10. OPERATIONS (Shared Production, Job Work, QC, Dispatch, Docs, Audit)
+-- -----------------------------------------------------------------------------
 create table if not exists public.operations (
   id text primary key default ('op_' || replace(gen_random_uuid()::text, '-', '')),
   workspace_id text not null references public.workspaces(id) on delete cascade,
@@ -422,6 +476,10 @@ create trigger trg_operations_updated_at
   before update on public.operations
   for each row execute function public.set_updated_at();
 
+-- -----------------------------------------------------------------------------
+-- ROW LEVEL SECURITY (RLS)
+-- Authenticated users only: workspace owner or active staff member.
+-- -----------------------------------------------------------------------------
 create or replace function public.has_workspace_access(target_ws text)
 returns boolean
 language sql
@@ -514,6 +572,9 @@ create policy operations_access on public.operations
   using (public.has_workspace_access(workspace_id))
   with check (public.has_workspace_access(workspace_id));
 
+-- -----------------------------------------------------------------------------
+-- ENABLE SUPABASE REALTIME ON ALL TABLES (Idempotent)
+-- -----------------------------------------------------------------------------
 alter table public.workspaces replica identity full;
 alter table public.companies replica identity full;
 alter table public.staff_members replica identity full;
@@ -557,3 +618,23 @@ begin
     end if;
   end loop;
 end $$;
+
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on table
+  public.workspaces,
+  public.companies,
+  public.staff_members,
+  public.masters,
+  public.vouchers,
+  public.beams,
+  public.takas,
+  public.stock_ledger,
+  public.ledger_entries,
+  public.operations
+to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- =============================================================================
+-- Done! All 10 tables, indexes, triggers, RLS policies, grants, and Realtime enabled.
+-- =============================================================================

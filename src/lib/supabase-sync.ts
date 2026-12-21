@@ -45,9 +45,36 @@ export interface SupabaseRealtimePayload {
   oldRow: Record<string, unknown> | null;
 }
 
-const SUPABASE_URL = (import.meta.env["VITE_SUPABASE_URL"] as string | undefined)?.trim() ?? "";
-const SUPABASE_PUBLISHABLE_KEY =
+const DEFAULT_PUBLIC_SUPABASE_URL = "https://qxsihbxefbgdqyjbybjn.supabase.co";
+const DEFAULT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_BTbR4HWM8_WWNBUtUTG3PQ_EVmyf9F0";
+
+const BUILD_SUPABASE_URL =
+  (import.meta.env["VITE_SUPABASE_URL"] as string | undefined)?.trim() ?? "";
+const BUILD_SUPABASE_PUBLISHABLE_KEY =
   (import.meta.env["VITE_SUPABASE_PUBLISHABLE_KEY"] as string | undefined)?.trim() ?? "";
+
+let runtimeSupabaseUrl = "";
+let runtimeSupabasePublishableKey = "";
+let cachedClient: SupabaseClient | null = null;
+let cachedClientKey = "";
+
+export interface SupabaseTableCheck {
+  table: (typeof SUPABASE_TABLE_NAMES)[number];
+  ok: boolean;
+  count: number | null;
+  error?: string;
+}
+
+export interface SupabaseDiagnosticsResult {
+  configured: boolean;
+  projectHost: string;
+  signedIn: boolean;
+  userEmail: string | null;
+  userId: string | null;
+  workspaceFound: boolean;
+  tables: SupabaseTableCheck[];
+  summaryError: string | null;
+}
 
 export const SUPABASE_TABLE_NAMES = [
   "workspaces",
@@ -62,14 +89,45 @@ export const SUPABASE_TABLE_NAMES = [
   "operations",
 ] as const;
 
+function isSafePublishableKey(value: string): boolean {
+  return Boolean(
+    value && !value.startsWith("sb_secret_") && !value.toLowerCase().includes("service_role"),
+  );
+}
+
+function getEffectiveSupabaseConfig(): { url: string; key: string } {
+  const url = (runtimeSupabaseUrl || BUILD_SUPABASE_URL || DEFAULT_PUBLIC_SUPABASE_URL).trim();
+  const key = (
+    runtimeSupabasePublishableKey ||
+    BUILD_SUPABASE_PUBLISHABLE_KEY ||
+    DEFAULT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+  ).trim();
+  return { url, key };
+}
+
+export function setSupabaseRuntimeConfig(url: string, publishableKey: string): boolean {
+  const cleanUrl = url.trim().replace(/\/+$/, "");
+  const cleanKey = publishableKey.trim();
+  if (!cleanUrl || !isSafePublishableKey(cleanKey)) return false;
+  if (runtimeSupabaseUrl !== cleanUrl || runtimeSupabasePublishableKey !== cleanKey) {
+    runtimeSupabaseUrl = cleanUrl;
+    runtimeSupabasePublishableKey = cleanKey;
+    cachedClient = null;
+    cachedClientKey = "";
+  }
+  return true;
+}
+
 export function isSupabaseConfigured(): boolean {
-  return Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY);
+  const { url, key } = getEffectiveSupabaseConfig();
+  return Boolean(url && isSafePublishableKey(key));
 }
 
 export function getSupabasePublicUrlHost(): string {
-  if (!SUPABASE_URL) return "";
+  const { url } = getEffectiveSupabaseConfig();
+  if (!url) return "";
   try {
-    return new URL(SUPABASE_URL).host;
+    return new URL(url).host;
   } catch {
     return "";
   }
@@ -98,14 +156,14 @@ function createBrowserFetch(publishableKey: string): typeof fetch {
   };
 }
 
-let cachedClient: SupabaseClient | null = null;
-
 export function getSupabaseClient(): SupabaseClient | null {
-  if (!isSupabaseConfigured()) return null;
-  if (!cachedClient) {
-    cachedClient = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+  const { url, key } = getEffectiveSupabaseConfig();
+  if (!url || !isSafePublishableKey(key)) return null;
+  const cacheSignature = `${url}::${key}`;
+  if (!cachedClient || cachedClientKey !== cacheSignature) {
+    cachedClient = createClient(url, key, {
       global: {
-        fetch: createBrowserFetch(SUPABASE_PUBLISHABLE_KEY),
+        fetch: createBrowserFetch(key),
       },
       auth: {
         persistSession: true,
@@ -118,8 +176,29 @@ export function getSupabaseClient(): SupabaseClient | null {
         },
       },
     });
+    cachedClientKey = cacheSignature;
   }
   return cachedClient;
+}
+
+export async function setSupabaseRealtimeAuth(accessToken?: string | null): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase || !accessToken) return;
+  try {
+    await supabase.realtime.setAuth(accessToken);
+  } catch {
+    // Non-fatal: Realtime falls back to default auth token handling
+  }
+}
+
+function formatSupabaseError(
+  table: string,
+  err: { message?: string; code?: string; hint?: string; details?: string },
+): string {
+  const parts = [err.message || "Unknown Supabase error"];
+  if (err.code) parts.push(`[${err.code}]`);
+  if (err.hint) parts.push(`Hint: ${err.hint}`);
+  return `${table}: ${parts.join(" ")}`;
 }
 
 function asString(v: unknown, fallback = ""): string {
@@ -149,10 +228,16 @@ function toDateOnly(v: unknown): string {
 // -----------------------------------------------------------------------------
 // Row Mappers (camelCase <-> snake_case)
 // -----------------------------------------------------------------------------
+function stripSecretPrefs(raw: Record<string, unknown>): Record<string, unknown> {
+  const { geminiApiKey: _omit, ...safe } = raw;
+  return safe;
+}
+
 export function mapWorkspaceRow(row: Record<string, unknown>): {
   workspace: Workspace;
   activeCompanyId: string;
 } {
+  const safeAppPrefs = stripSecretPrefs(asRecord(row["app_preferences"]));
   const ws: Workspace = {
     id: asString(row["id"]),
     ownerId: asString(row["owner_id"]),
@@ -177,6 +262,9 @@ export function mapWorkspaceRow(row: Record<string, unknown>): {
       row["invoice_terms"],
       "Subject to local jurisdiction. Interest @1.5% per month (18% p.a.) after due date.",
     ),
+    ...(Object.keys(safeAppPrefs).length > 0
+      ? { appPreferences: safeAppPrefs as NonNullable<Workspace["appPreferences"]> }
+      : {}),
     createdAt: row["created_at"],
     updatedAt: row["updated_at"],
   };
@@ -211,6 +299,7 @@ export function workspaceToRow(
     bank_account_no: ws.bankAccountNo ?? "",
     bank_ifsc: ws.bankIfsc ?? "",
     invoice_terms: ws.invoiceTerms ?? "",
+    app_preferences: stripSecretPrefs(asRecord(ws.appPreferences)),
     updated_at: toIsoOrNow(ws.updatedAt),
   };
 }
@@ -306,18 +395,31 @@ export function staffToRow(s: StaffMember, workspaceId: string): Record<string, 
 
 function sanitizeMasterDetails(m: MasterRecord): Record<string, unknown> {
   const details = asRecord(m.details);
-  if (m.id === "app_config_master" && "appPrefs" in details) {
-    const rawPrefs = asRecord(details["appPrefs"]);
-    const { geminiApiKey: _omit, ...safePrefs } = rawPrefs;
-    return { ...details, appPrefs: safePrefs };
+  if (m.id === "app_config_master") {
+    const safeTop = stripSecretPrefs(details);
+    if ("appPrefs" in safeTop) {
+      return { ...safeTop, appPrefs: stripSecretPrefs(asRecord(safeTop["appPrefs"])) };
+    }
+    return safeTop;
   }
   return details;
 }
 
 export function mapMasterRow(row: Record<string, unknown>): MasterRecord {
+  const id = asString(row["id"]);
   const subType = asString(row["sub_type"]).trim();
+  const rawDetails = asRecord(row["details"]);
+  const details =
+    id === "app_config_master"
+      ? (() => {
+          const safeTop = stripSecretPrefs(rawDetails);
+          return "appPrefs" in safeTop
+            ? { ...safeTop, appPrefs: stripSecretPrefs(asRecord(safeTop["appPrefs"])) }
+            : safeTop;
+        })()
+      : rawDetails;
   return {
-    id: asString(row["id"]),
+    id,
     workspaceId: asString(row["workspace_id"]),
     ownerId: asString(row["owner_id"]),
     masterType: asString(row["master_type"]) as MasterRecord["masterType"],
@@ -325,7 +427,7 @@ export function mapMasterRow(row: Record<string, unknown>): MasterRecord {
     name: asString(row["name"]),
     active: Boolean(row["active"]),
     ...(subType ? { subType } : {}),
-    details: asRecord(row["details"]),
+    details,
     createdAt: row["created_at"],
     updatedAt: row["updated_at"],
   };
@@ -680,7 +782,7 @@ async function upsertChunks(
   for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
     const chunk = rows.slice(i, i + CHUNK_SIZE);
     const { error } = await supabase.from(table).upsert(chunk, { onConflict });
-    if (error) throw new Error(`${table}: ${error.message}`);
+    if (error) throw new Error(formatSupabaseError(table, error));
   }
 }
 
@@ -698,7 +800,7 @@ async function deleteByIds(
     let q = supabase.from(table).delete().in(idColumn, chunk);
     if (workspaceId) q = q.eq("workspace_id", workspaceId);
     const { error } = await q;
-    if (error) throw new Error(`${table}: ${error.message}`);
+    if (error) throw new Error(formatSupabaseError(table, error));
   }
 }
 
@@ -1123,4 +1225,108 @@ export function subscribeWorkspaceRealtime(
   });
 
   return channel;
+}
+
+export async function runSupabaseDiagnostics(
+  workspaceId?: string | null,
+): Promise<SupabaseDiagnosticsResult> {
+  const projectHost = getSupabasePublicUrlHost();
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return {
+      configured: false,
+      projectHost,
+      signedIn: false,
+      userEmail: null,
+      userId: null,
+      workspaceFound: false,
+      tables: [],
+      summaryError:
+        "Supabase URL / Publishable Key environment variables are not set (VITE_SUPABASE_URL & VITE_SUPABASE_PUBLISHABLE_KEY or SUPABASE_URL & SUPABASE_PUBLISHABLE_KEY).",
+    };
+  }
+
+  const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+  const user = sessionData?.session?.user ?? null;
+  if (sessionErr) {
+    return {
+      configured: true,
+      projectHost,
+      signedIn: false,
+      userEmail: null,
+      userId: null,
+      workspaceFound: false,
+      tables: [],
+      summaryError: `Auth error: ${sessionErr.message}`,
+    };
+  }
+
+  const REQUIRED_COLS: Record<(typeof SUPABASE_TABLE_NAMES)[number], string> = {
+    workspaces: "id,owner_id,active_company_id,app_preferences",
+    companies: "id,workspace_id,owner_id,company_name",
+    staff_members: "workspace_id,uid,email,role,active",
+    masters: "id,workspace_id,master_type,code,name,details",
+    vouchers: "id,workspace_id,company_id,voucher_type,voucher_number,details",
+    beams: "id,workspace_id,beam_number,godown,details",
+    takas: "id,workspace_id,taka_number,godown,details",
+    stock_ledger: "id,workspace_id,company_id,godown,item_name",
+    ledger_entries: "id,workspace_id,company_id,party_id,account_code",
+    operations: "id,workspace_id,op_type,op_date,details",
+  };
+
+  const checks: SupabaseTableCheck[] = await Promise.all(
+    SUPABASE_TABLE_NAMES.map(async (table) => {
+      try {
+        let query = supabase
+          .from(table)
+          .select(REQUIRED_COLS[table], { count: "exact", head: true });
+        if (workspaceId && user) {
+          query =
+            table === "workspaces"
+              ? query.eq("id", workspaceId)
+              : query.eq("workspace_id", workspaceId);
+        }
+        const { count, error } = await query;
+        if (error) {
+          return {
+            table,
+            ok: false,
+            count: null,
+            error: formatSupabaseError(table, error),
+          };
+        }
+        return {
+          table,
+          ok: true,
+          count: count ?? 0,
+        };
+      } catch (err) {
+        return {
+          table,
+          ok: false,
+          count: null,
+          error: err instanceof Error ? err.message : "Request failed",
+        };
+      }
+    }),
+  );
+
+  const failed = checks.filter((c) => !c.ok);
+  const wsCheck = checks.find((c) => c.table === "workspaces");
+  const summaryError = !user
+    ? "Not signed in — Supabase RLS requires signing in with your email and password before data can load or save."
+    : failed.length > 0
+      ? failed[0]?.error || "One or more tables failed."
+      : null;
+
+  return {
+    configured: true,
+    projectHost,
+    signedIn: Boolean(user),
+    userEmail: user?.email ?? null,
+    userId: user?.id ?? null,
+    workspaceFound: Boolean(wsCheck?.ok && (wsCheck.count ?? 0) > 0),
+    tables: checks,
+    summaryError,
+  };
 }

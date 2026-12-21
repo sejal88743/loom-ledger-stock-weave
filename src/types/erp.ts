@@ -132,7 +132,6 @@ export interface AppPreferences {
   defaultChallanNote: string;
   enableAiScan: boolean;
   geminiModel: ScanGeminiModel;
-  geminiApiKey: string;
   strictHsn5407ForSalesChallan: boolean;
   requireChallanForSales: boolean;
   autoBeamFromPurchase: boolean;
@@ -189,6 +188,7 @@ export interface Workspace {
   bankAccountNo?: string;
   bankIfsc?: string;
   invoiceTerms?: string;
+  appPreferences?: Partial<AppPreferences>;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

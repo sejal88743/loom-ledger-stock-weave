@@ -71,7 +71,8 @@ create table if not exists public.workspaces (
 );
 
 alter table public.workspaces
-  add column if not exists active_company_id text default 'comp_main';
+  add column if not exists active_company_id text default 'comp_main',
+  add column if not exists app_preferences jsonb not null default '{}'::jsonb;
 
 drop trigger if exists trg_workspaces_updated_at on public.workspaces;
 create trigger trg_workspaces_updated_at
@@ -223,7 +224,19 @@ create table if not exists public.vouchers (
 );
 
 alter table public.vouchers
-  add column if not exists company_id text default 'comp_main';
+  add column if not exists company_id text default 'comp_main',
+  add column if not exists broker_name text default '',
+  add column if not exists note_origin text,
+  add column if not exists ref_bill_id text,
+  add column if not exists ref_bill_no text default '',
+  add column if not exists note_reason text default '',
+  add column if not exists interest_status text not null default 'none',
+  add column if not exists interest_rate_pct numeric(6,2) not null default 1.50,
+  add column if not exists interest_amount numeric(14,2) not null default 0,
+  add column if not exists interest_paid_amount numeric(14,2) not null default 0,
+  add column if not exists overdue_days integer not null default 0,
+  add column if not exists items jsonb not null default '[]'::jsonb,
+  add column if not exists details jsonb not null default '{}'::jsonb;
 
 do $$
 begin
@@ -278,7 +291,9 @@ create table if not exists public.beams (
 );
 
 alter table public.beams
-  add column if not exists godown text default '';
+  add column if not exists gross_weight numeric(14,3) not null default 0,
+  add column if not exists godown text default '',
+  add column if not exists details jsonb not null default '{}'::jsonb;
 
 do $$
 begin
@@ -330,7 +345,10 @@ create table if not exists public.takas (
 );
 
 alter table public.takas
-  add column if not exists godown text default '';
+  add column if not exists gross_weight numeric(14,3) not null default 0,
+  add column if not exists average_wet numeric(14,2) not null default 0,
+  add column if not exists godown text default '',
+  add column if not exists details jsonb not null default '{}'::jsonb;
 
 do $$
 begin
@@ -386,7 +404,8 @@ create table if not exists public.stock_ledger (
 
 alter table public.stock_ledger
   add column if not exists company_id text default '',
-  add column if not exists godown text default 'Main Godown';
+  add column if not exists godown text default 'Main Godown',
+  add column if not exists details jsonb not null default '{}'::jsonb;
 
 create index if not exists idx_stock_ledger_ws_item on public.stock_ledger(workspace_id, item_id);
 create index if not exists idx_stock_ledger_ws_date on public.stock_ledger(workspace_id, entry_date desc);
@@ -416,7 +435,8 @@ create table if not exists public.ledger_entries (
 
 alter table public.ledger_entries
   add column if not exists company_id text default 'comp_main',
-  add column if not exists party_id text default '';
+  add column if not exists party_id text default '',
+  add column if not exists reconciled boolean not null default false;
 
 create index if not exists idx_ledger_entries_ws_company on public.ledger_entries(workspace_id, company_id);
 create index if not exists idx_ledger_entries_ws_date on public.ledger_entries(workspace_id, entry_date desc);
@@ -599,6 +619,22 @@ begin
   end loop;
 end $$;
 
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on table
+  public.workspaces,
+  public.companies,
+  public.staff_members,
+  public.masters,
+  public.vouchers,
+  public.beams,
+  public.takas,
+  public.stock_ledger,
+  public.ledger_entries,
+  public.operations
+to authenticated;
+
+notify pgrst, 'reload schema';
+
 -- =============================================================================
--- Done! All 10 tables, indexes, triggers, RLS policies, and Realtime enabled.
+-- Done! All 10 tables, indexes, triggers, RLS policies, grants, and Realtime enabled.
 -- =============================================================================

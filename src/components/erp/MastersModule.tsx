@@ -367,12 +367,7 @@ export const MastersModule: React.FC = () => {
     if (!file) return;
     setScanningCard(true);
     try {
-      const res = await scanDocumentFile(
-        file,
-        "visiting_card",
-        appPrefs.geminiModel,
-        appPrefs.geminiApiKey,
-      );
+      const res = await scanDocumentFile(file, "visiting_card", appPrefs.geminiModel);
       const normGstin = normalizeGSTIN(res.gstNo);
       const existingByGstin = normGstin
         ? findPartyByGSTIN(

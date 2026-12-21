@@ -599,12 +599,7 @@ export const TradeModule: React.FC<{
     if (!file) return;
     setScanningPurchase(true);
     try {
-      const res = await scanDocumentFile(
-        file,
-        "purchase_challan",
-        appPrefs.geminiModel,
-        appPrefs.geminiApiKey,
-      );
+      const res = await scanDocumentFile(file, "purchase_challan", appPrefs.geminiModel);
       setPurchaseScanDraft(res);
       toast.success(
         `Scanned ${res.docCategory === "beam" ? "Beam Challan" : "Yarn Carton Challan"} (${res.items.length} item${res.items.length === 1 ? "" : "s"})`,

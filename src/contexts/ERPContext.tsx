@@ -23,6 +23,7 @@ import { SAMPLE_MASTERS } from "@/lib/sample-seed";
 import {
   findOrCreateUserWorkspace,
   getSupabaseClient,
+  getSupabasePublicUrlHost,
   isSupabaseConfigured,
   loadWorkspaceBundle,
   mapBeamRow,
@@ -36,8 +37,12 @@ import {
   mapVoucherRow,
   mapWorkspaceRow,
   pushFullWorkspaceBundle,
+  runSupabaseDiagnostics,
+  setSupabaseRealtimeAuth,
+  setSupabaseRuntimeConfig,
   subscribeWorkspaceRealtime,
   syncStateDiffToSupabase,
+  type SupabaseDiagnosticsResult,
   type SupabaseRealtimePayload,
 } from "@/lib/supabase-sync";
 import type {
@@ -243,6 +248,7 @@ interface ERPContextValue {
     connected: boolean;
     realtimeLive: boolean;
     syncing: boolean;
+    projectHost: string;
     userEmail: string | null;
     workspaceId: string | null;
     lastSyncedAt: string | null;
@@ -253,6 +259,7 @@ interface ERPContextValue {
   signOutSupabase: () => Promise<void>;
   syncNowWithSupabase: () => Promise<void>;
   pushLocalToSupabase: () => Promise<void>;
+  runCloudDiagnostics: () => Promise<SupabaseDiagnosticsResult>;
   loading: boolean;
   staff: StaffMember[];
   masters: MasterRecord[];
@@ -363,12 +370,15 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
   const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
   const realtimeChannelRef = useRef<ReturnType<typeof subscribeWorkspaceRealtime>>(null);
+  const connectingUidRef = useRef<string | null>(null);
+  const lastSyncToastAtRef = useRef(0);
 
   const [cloudSync, setCloudSync] = useState<ERPContextValue["cloudSync"]>(() => ({
     configured: isSupabaseConfigured(),
     connected: false,
     realtimeLive: false,
     syncing: false,
+    projectHost: getSupabasePublicUrlHost(),
     userEmail: null,
     workspaceId: null,
     lastSyncedAt: null,
@@ -493,17 +503,23 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const connectSupabaseSession = useCallback(
-    async (userId: string, userEmail: string | null) => {
+    async (userId: string, userEmail: string | null, accessToken?: string | null) => {
       const supabase = getSupabaseClient();
       if (!supabase) return;
+      if (connectingUidRef.current === userId) return;
+      connectingUidRef.current = userId;
       setCloudSync((prev) => ({
         ...prev,
         configured: true,
+        projectHost: getSupabasePublicUrlHost(),
         syncing: true,
         userEmail,
         error: null,
       }));
       try {
+        if (accessToken) {
+          await setSupabaseRealtimeAuth(accessToken);
+        }
         const wsMeta = await findOrCreateUserWorkspace(userId, userEmail ?? "", stateRef.current);
         cloudMetaRef.current = {
           workspaceId: wsMeta.workspaceId,
@@ -541,6 +557,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...prev,
           connected: true,
           syncing: false,
+          projectHost: getSupabasePublicUrlHost(),
           userEmail,
           workspaceId: wsMeta.workspaceId,
           lastSyncedAt: new Date().toISOString(),
@@ -556,6 +573,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           syncing: false,
           error: msg,
         }));
+        toast.error(`Supabase sync failed: ${msg}`);
+      } finally {
+        if (connectingUidRef.current === userId) {
+          connectingUidRef.current = null;
+        }
       }
     },
     [applyRemoteRealtimeEvent],
@@ -568,47 +590,105 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     hydratedRef.current = true;
     setLoading(false);
 
-    const supabase = getSupabaseClient();
-    if (!supabase) return;
-
     let active = true;
-    void supabase.auth.getSession().then(({ data }) => {
-      if (!active) return;
-      const user = data.session?.user;
-      if (user) {
-        void connectSupabaseSession(user.id, user.email ?? null);
-      }
-    });
+    let authUnsub: (() => void) | null = null;
 
-    const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
-      if (!active) return;
-      if (event === "SIGNED_IN" && session?.user) {
-        void connectSupabaseSession(session.user.id, session.user.email ?? null);
-      } else if (event === "SIGNED_OUT") {
-        cloudMetaRef.current = {
-          workspaceId: LOCAL_WORKSPACE_ID,
-          ownerId: LOCAL_OWNER_ID,
-          connected: false,
-        };
-        if (realtimeChannelRef.current) {
-          void supabase.removeChannel(realtimeChannelRef.current);
-          realtimeChannelRef.current = null;
+    const attachSupabase = () => {
+      const supabase = getSupabaseClient();
+      if (!supabase || !active) return;
+
+      setCloudSync((prev) => ({
+        ...prev,
+        configured: true,
+        projectHost: getSupabasePublicUrlHost(),
+      }));
+
+      void supabase.auth.getSession().then(({ data }) => {
+        if (!active) return;
+        const session = data.session;
+        if (session?.user) {
+          void connectSupabaseSession(
+            session.user.id,
+            session.user.email ?? null,
+            session.access_token,
+          );
         }
-        setCloudSync((prev) => ({
-          ...prev,
-          connected: false,
-          realtimeLive: false,
-          userEmail: null,
-          workspaceId: null,
-          error: null,
-        }));
-      }
-    });
+      });
+
+      const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
+        if (!active) return;
+        if ((event === "SIGNED_IN" || event === "TOKEN_REFRESHED") && session?.user) {
+          void setSupabaseRealtimeAuth(session.access_token);
+          if (event === "SIGNED_IN" && !cloudMetaRef.current.connected) {
+            void connectSupabaseSession(
+              session.user.id,
+              session.user.email ?? null,
+              session.access_token,
+            );
+          }
+        } else if (event === "SIGNED_OUT") {
+          connectingUidRef.current = null;
+          cloudMetaRef.current = {
+            workspaceId: LOCAL_WORKSPACE_ID,
+            ownerId: LOCAL_OWNER_ID,
+            connected: false,
+          };
+          if (realtimeChannelRef.current) {
+            void supabase.removeChannel(realtimeChannelRef.current);
+            realtimeChannelRef.current = null;
+          }
+          setCloudSync((prev) => ({
+            ...prev,
+            connected: false,
+            realtimeLive: false,
+            userEmail: null,
+            workspaceId: null,
+            error: null,
+          }));
+        }
+      });
+      authUnsub = () => authSub.subscription.unsubscribe();
+    };
+
+    if (isSupabaseConfigured()) {
+      attachSupabase();
+    } else {
+      void fetch("/api/supabase-status")
+        .then((res) => (res.ok ? res.json() : null))
+        .then(
+          (
+            cfg: {
+              configured?: boolean;
+              supabaseUrl?: string;
+              publishableKey?: string;
+              projectHost?: string;
+            } | null,
+          ) => {
+            if (!active || !cfg) return;
+            if (cfg.configured && cfg.supabaseUrl && cfg.publishableKey) {
+              const applied = setSupabaseRuntimeConfig(cfg.supabaseUrl, cfg.publishableKey);
+              if (applied) {
+                attachSupabase();
+                return;
+              }
+            }
+            setCloudSync((prev) => ({
+              ...prev,
+              configured: false,
+              projectHost: cfg.projectHost || "",
+            }));
+          },
+        )
+        .catch(() => {
+          // Stay cleanly in offline/localStorage mode
+        });
+    }
 
     return () => {
       active = false;
-      authSub.subscription.unsubscribe();
-      if (realtimeChannelRef.current) {
+      authUnsub?.();
+      const supabase = getSupabaseClient();
+      if (supabase && realtimeChannelRef.current) {
         void supabase.removeChannel(realtimeChannelRef.current);
         realtimeChannelRef.current = null;
       }
@@ -697,6 +777,18 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const runCloudDiagnostics = useCallback(async (): Promise<SupabaseDiagnosticsResult> => {
+    const targetWs = cloudMetaRef.current.connected ? cloudMetaRef.current.workspaceId : null;
+    const result = await runSupabaseDiagnostics(targetWs);
+    setCloudSync((prev) => ({
+      ...prev,
+      configured: result.configured,
+      projectHost: result.projectHost,
+      error: result.summaryError,
+    }));
+    return result;
+  }, []);
+
   const commit = useCallback((updater: (prev: LocalDBState) => LocalDBState) => {
     const prev = stateRef.current;
     const next = updater(prev);
@@ -722,6 +814,11 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const msg = err instanceof Error ? err.message : "Supabase sync error";
             console.warn("Supabase diff sync failed:", msg);
             setCloudSync((c) => ({ ...c, syncing: false, error: msg }));
+            const now = Date.now();
+            if (now - lastSyncToastAtRef.current > 4000) {
+              lastSyncToastAtRef.current = now;
+              toast.error(`Supabase save failed: ${msg}`);
+            }
           });
       }
     }
@@ -906,8 +1003,13 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const appPrefs = useMemo<AppPreferences>(() => {
     const cfg = masters.find((m) => m.id === "app_config_master");
-    return cfg ? mergeAppPreferences(cfg.details ?? null) : DEFAULT_APP_PREFERENCES;
-  }, [masters]);
+    const wsPrefs = (baseWorkspace.appPreferences ?? {}) as Record<string, unknown>;
+    const cfgDetails = (cfg?.details ?? {}) as Record<string, unknown>;
+    if (Object.keys(wsPrefs).length === 0 && Object.keys(cfgDetails).length === 0) {
+      return DEFAULT_APP_PREFERENCES;
+    }
+    return mergeAppPreferences({ ...cfgDetails, ...wsPrefs });
+  }, [baseWorkspace.appPreferences, masters]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -1961,9 +2063,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const nowIso = new Date().toISOString();
       commit((prev) => {
         const existingCfg = prev.masters.find((m) => m.id === "app_config_master");
-        const currPrefs = existingCfg
-          ? mergeAppPreferences(existingCfg.details ?? null)
-          : DEFAULT_APP_PREFERENCES;
+        const currPrefs = mergeAppPreferences({
+          ...((existingCfg?.details ?? {}) as Record<string, unknown>),
+          ...((prev.workspace.appPreferences ?? {}) as Record<string, unknown>),
+        });
         const merged: AppPreferences = {
           ...currPrefs,
           ...patch,
@@ -1972,6 +2075,10 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...(patch.enabledModules ?? {}),
           },
         };
+        const safePrefs = sanitizeDetails(
+          merged as unknown as Record<string, unknown>,
+          48,
+        ) as unknown as AppPreferences;
         const cfgMaster: MasterRecord = {
           id: "app_config_master",
           workspaceId,
@@ -1980,12 +2087,17 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           code: "APP_CONFIG",
           name: "Workspace App & Print Preferences",
           active: true,
-          details: sanitizeDetails(merged as unknown as Record<string, unknown>, 48),
+          details: safePrefs as unknown as Record<string, unknown>,
           createdAt: existingCfg?.createdAt ?? nowIso,
           updatedAt: nowIso,
         };
         return {
           ...prev,
+          workspace: {
+            ...prev.workspace,
+            appPreferences: safePrefs,
+            updatedAt: nowIso,
+          },
           masters: existingCfg
             ? prev.masters.map((m) => (m.id === "app_config_master" ? cfgMaster : m))
             : [...prev.masters, cfgMaster],
@@ -2208,6 +2320,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     signOutSupabase,
     syncNowWithSupabase,
     pushLocalToSupabase,
+    runCloudDiagnostics,
     loading,
     staff,
     masters,

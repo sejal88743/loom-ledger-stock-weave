@@ -128,16 +128,14 @@ function normalizeMachineNoDigits(raw: unknown): string {
 export async function handleScanDocumentRequest(request: Request): Promise<Response> {
   if (request.method === "GET") {
     const url = new URL(request.url);
-    const headerKey = request.headers.get("x-goog-api-key")?.trim();
-    const queryKey = url.searchParams.get("apiKey")?.trim();
-    const apiKey = headerKey || queryKey || process.env["GEMINI_API_KEY"]?.trim();
+    const apiKey = process.env["GEMINI_API_KEY"]?.trim();
     const configured = Boolean(apiKey);
     const verify = url.searchParams.get("verify") === "true";
 
     let valid: boolean | null = configured ? null : false;
     let statusMessage = configured
       ? "API key detected"
-      : "Missing Gemini API key (add in Settings or AI Studio Secrets)";
+      : "Missing GEMINI_API_KEY (set in Settings → Secrets / Environment Variables)";
 
     if (configured && verify && apiKey) {
       try {
@@ -186,7 +184,6 @@ export async function handleScanDocumentRequest(request: Request): Promise<Respo
     mimeType?: unknown;
     data?: unknown;
     model?: unknown;
-    geminiApiKey?: unknown;
   };
   try {
     body = (await request.json()) as {
@@ -194,21 +191,18 @@ export async function handleScanDocumentRequest(request: Request): Promise<Respo
       mimeType?: unknown;
       data?: unknown;
       model?: unknown;
-      geminiApiKey?: unknown;
     };
   } catch {
     return Response.json({ error: "Invalid JSON request body" }, { status: 400 });
   }
 
-  const bodyKey = typeof body.geminiApiKey === "string" ? body.geminiApiKey.trim() : "";
-  const headerKey = request.headers.get("x-goog-api-key")?.trim();
-  const apiKey = headerKey || bodyKey || process.env["GEMINI_API_KEY"]?.trim();
+  const apiKey = process.env["GEMINI_API_KEY"]?.trim();
 
   if (!apiKey) {
     return Response.json(
       {
         error:
-          "Document scanner AI service is not configured (add Gemini API key in Settings or AI Studio Secrets).",
+          "Document scanner AI service is not configured (set GEMINI_API_KEY in Settings → Secrets / Environment Variables).",
       },
       { status: 503 },
     );

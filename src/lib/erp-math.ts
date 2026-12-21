@@ -1034,7 +1034,6 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
     "NO ANY WEAVING DEFECT GUARANTEE ON GREY SO CHECK AND SEND MILL... ONLY PRINT QUALITY",
   enableAiScan: true,
   geminiModel: "gemini-3.5-flash-lite",
-  geminiApiKey: "",
   strictHsn5407ForSalesChallan: true,
   requireChallanForSales: true,
   autoBeamFromPurchase: true,
@@ -1103,10 +1102,6 @@ export function mergeAppPreferences(raw?: Record<string, unknown> | null): AppPr
         : DEFAULT_APP_PREFERENCES.defaultChallanNote,
     enableAiScan: boolOr(src["enableAiScan"], DEFAULT_APP_PREFERENCES.enableAiScan),
     geminiModel,
-    geminiApiKey:
-      typeof src["geminiApiKey"] === "string"
-        ? src["geminiApiKey"].trim()
-        : DEFAULT_APP_PREFERENCES.geminiApiKey,
     strictHsn5407ForSalesChallan: boolOr(
       src["strictHsn5407ForSalesChallan"],
       DEFAULT_APP_PREFERENCES.strictHsn5407ForSalesChallan,

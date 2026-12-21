@@ -212,7 +212,7 @@ export const ToolsAdminModule: React.FC<{
   useEffect(() => {
     if (mode !== "settings") return;
     let cancelled = false;
-    fetchScanServiceStatus(true, appPrefs.geminiApiKey)
+    fetchScanServiceStatus(true)
       .then((s) => {
         if (!cancelled) {
           setScanStatus(s);
@@ -227,7 +227,7 @@ export const ToolsAdminModule: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [mode, appPrefs.geminiApiKey]);
+  }, [mode]);
 
   useEffect(() => {
     if (!workspace) return;
@@ -1629,30 +1629,14 @@ export const ToolsAdminModule: React.FC<{
                   }
                   className="mt-1 h-8 w-full rounded border bg-background px-2 text-xs font-mono"
                 >
-                  <option value="gemini-helium">
-                    gemini-helium (Fast Vision & PDF — Recommended)
-                  </option>
-                  <option value="gemini-4-hydrogen">
-                    gemini-4-hydrogen (High-Accuracy Reasoning)
-                  </option>
                   <option value="gemini-3.5-flash-lite">
-                    gemini-3.5-flash-lite (Lightweight High-Speed)
+                    gemini-3.5-flash-lite (Fast Vision &amp; PDF — Recommended)
                   </option>
+                  <option value="gemini-2.5-flash">
+                    gemini-2.5-flash (High-Accuracy Reasoning)
+                  </option>
+                  <option value="gemini-1.5-flash">gemini-1.5-flash (Standard Legacy Flash)</option>
                 </select>
-              </div>
-              <div>
-                <Label className="text-xs">
-                  Manual Gemini API Key (Saved in Database / Workspace)
-                </Label>
-                <div className="flex gap-2 mt-1">
-                  <Input
-                    type="password"
-                    value={prefsForm.geminiApiKey || ""}
-                    onChange={(e) => setPrefsForm((p) => ({ ...p, geminiApiKey: e.target.value }))}
-                    placeholder="Enter Gemini API Key (e.g. AIzaSy...)"
-                    className="h-8 text-xs font-mono"
-                  />
-                </div>
                 <p className="text-[10px] text-muted-foreground mt-1">
                   Saved in database (<code className="font-mono">workspaces.app_preferences</code>)
                   and synced across all devices.
@@ -1686,7 +1670,7 @@ export const ToolsAdminModule: React.FC<{
                       onClick={() => {
                         setScanStatus(null);
                         setScanStatusError("");
-                        void fetchScanServiceStatus(true, prefsForm.geminiApiKey)
+                        void fetchScanServiceStatus(true)
                           .then((s) => setScanStatus(s))
                           .catch((err) =>
                             setScanStatusError(
@@ -1702,22 +1686,25 @@ export const ToolsAdminModule: React.FC<{
                 </div>
                 {scanStatus?.valid === false && scanStatus.statusMessage && (
                   <p className="text-[11px] font-medium text-red-700 dark:text-red-300">
-                    {scanStatus.statusMessage} — update{" "}
+                    {scanStatus.statusMessage} — set{" "}
                     <code className="font-mono">GEMINI_API_KEY</code> in{" "}
-                    <strong>AI Studio → Settings → Secrets</strong>, then click Verify Key.
+                    <strong>Settings → Secrets / Environment Variables</strong>, then click Verify
+                    Key.
                   </p>
                 )}
                 <p className="text-[11px] text-muted-foreground">
-                  All Purchase, Taka Slip, and Visiting Card scans run server-side using the{" "}
-                  <strong className="text-foreground">Gemini Model</strong> chosen above together
-                  with <code className="font-mono">GEMINI_API_KEY</code> managed in{" "}
-                  <strong className="text-foreground">Settings &gt; Secrets</strong>.
+                  For security, <code className="font-mono">GEMINI_API_KEY</code> is kept only in
+                  server environment secrets (
+                  <strong className="text-foreground">
+                    Settings → Secrets / Environment Variables
+                  </strong>
+                  ) and is never saved in the browser or database tables.
                 </p>
                 <p className="text-[11px] text-muted-foreground">
-                  Company profile, logo, theme colors, print layout, model choice, and module
-                  toggles are stored in{" "}
-                  <code className="font-mono">workspaces.app_preferences</code> in the Supabase SQL
-                  schema for cross-device sync.
+                  Company profile, logo, theme colors, print layout, selected Gemini model, and
+                  module toggles are saved directly in{" "}
+                  <code className="font-mono">workspaces.app_preferences</code> in Supabase for
+                  real-time cross-device sync.
                 </p>
               </div>
             </div>

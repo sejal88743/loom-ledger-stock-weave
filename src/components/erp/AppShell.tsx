@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   BarChart3,
@@ -8,6 +9,7 @@ import {
   Boxes,
   Building2,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
@@ -46,6 +48,7 @@ import {
 import { toast } from "sonner";
 
 import { useERP } from "@/contexts/ERPContext";
+import type { SupabaseDiagnosticsResult } from "@/lib/supabase-sync";
 import { PWAInstallButton } from "@/components/PWAInstallButton";
 import { OfflineIndicator } from "@/components/OfflineIndicator";
 import { Button } from "@/components/ui/button";
@@ -394,6 +397,7 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
     signOutSupabase,
     syncNowWithSupabase,
     pushLocalToSupabase,
+    runCloudDiagnostics,
     allVouchers,
     appPrefs,
     loadSampleMillData,
@@ -404,6 +408,8 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
   const [authPassword, setAuthPassword] = useState("");
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
   const [authBusy, setAuthBusy] = useState(false);
+  const [diagBusy, setDiagBusy] = useState(false);
+  const [diagResult, setDiagResult] = useState<SupabaseDiagnosticsResult | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [activeMobileCategory, setActiveMobileCategory] = useState<string | null>(null);
   const [dark, setDark] = useState(false);
@@ -761,19 +767,25 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
             <button
               type="button"
               onClick={() => setCloudModalOpen(true)}
-              title="Supabase Cloud Sync"
+              title={cloudSync.error ? `Supabase Error: ${cloudSync.error}` : "Supabase Cloud Sync"}
               className={`inline-flex h-7 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium shrink-0 transition-colors ${
-                cloudSync.connected
-                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                  : "border-indigo-200/90 bg-background/90 text-muted-foreground hover:text-foreground dark:border-indigo-700/70"
+                cloudSync.error
+                  ? "border-red-300 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950/60 dark:text-red-300"
+                  : cloudSync.connected
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    : "border-indigo-200/90 bg-background/90 text-muted-foreground hover:text-foreground dark:border-indigo-700/70"
               }`}
             >
-              {cloudSync.connected ? (
+              {cloudSync.error ? (
+                <AlertTriangle className="h-3.5 w-3.5" />
+              ) : cloudSync.connected ? (
                 <Cloud className="h-3.5 w-3.5" />
               ) : (
                 <CloudOff className="h-3.5 w-3.5" />
               )}
-              <span className="hidden md:inline">{cloudSync.connected ? "Cloud" : "Sync"}</span>
+              <span className="hidden md:inline">
+                {cloudSync.error ? "Sync Err" : cloudSync.connected ? "Cloud" : "Sync"}
+              </span>
             </button>
             <PWAInstallButton />
             <Button
@@ -1166,8 +1178,8 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
                       ? "Real-time updates active across all tables"
                       : "Connected — connecting real-time channel..."
                     : cloudSync.configured
-                      ? "Sign in with your Supabase Auth email and password"
-                      : "Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in Secrets/Env"}
+                      ? `Sign in with Supabase Auth (${cloudSync.projectHost || "configured"})`
+                      : "Set SUPABASE_URL & SUPABASE_PUBLISHABLE_KEY (or VITE_*) in Secrets/Env"}
                 </div>
               </div>
               {cloudSync.syncing && <Loader2 className="h-4 w-4 animate-spin text-primary" />}
@@ -1186,8 +1198,8 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
                   the browser). Add these variables and reload:
                 </p>
                 <div className="font-mono text-[10px] rounded bg-muted p-2 space-y-0.5 text-foreground">
-                  <div>VITE_SUPABASE_URL</div>
-                  <div>VITE_SUPABASE_PUBLISHABLE_KEY</div>
+                  <div>SUPABASE_URL (or VITE_SUPABASE_URL)</div>
+                  <div>SUPABASE_PUBLISHABLE_KEY (or VITE_SUPABASE_PUBLISHABLE_KEY)</div>
                   <div>SUPABASE_SECRET_KEY (server only)</div>
                 </div>
                 <p>
@@ -1289,6 +1301,85 @@ export const AppShell: React.FC<AppShellProps> = ({ activeModule, onSelectModule
                 </Button>
               </div>
             )}
+
+            <div className="rounded-md border bg-muted/20 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold">Connection & Table Diagnostics</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-6 px-2 text-[10px]"
+                  disabled={diagBusy}
+                  onClick={async () => {
+                    setDiagBusy(true);
+                    try {
+                      const res = await runCloudDiagnostics();
+                      setDiagResult(res);
+                    } finally {
+                      setDiagBusy(false);
+                    }
+                  }}
+                >
+                  {diagBusy && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}
+                  Check Connection
+                </Button>
+              </div>
+              {diagResult && (
+                <div className="space-y-1.5 text-[10px]">
+                  <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-muted-foreground">
+                    <span>
+                      Env:{" "}
+                      <strong
+                        className={diagResult.configured ? "text-emerald-600" : "text-destructive"}
+                      >
+                        {diagResult.configured ? diagResult.projectHost : "Missing"}
+                      </strong>
+                    </span>
+                    <span>
+                      Auth:{" "}
+                      <strong
+                        className={diagResult.signedIn ? "text-emerald-600" : "text-amber-600"}
+                      >
+                        {diagResult.signedIn
+                          ? diagResult.userEmail || "Signed in"
+                          : "Not signed in"}
+                      </strong>
+                    </span>
+                  </div>
+                  {diagResult.summaryError && (
+                    <div className="rounded bg-destructive/10 px-2 py-1 text-destructive">
+                      {diagResult.summaryError}
+                    </div>
+                  )}
+                  {diagResult.tables.length > 0 && (
+                    <div className="grid grid-cols-2 gap-1 pt-0.5">
+                      {diagResult.tables.map((t) => (
+                        <div
+                          key={t.table}
+                          title={t.error || `${t.table}: ${t.count ?? 0} rows`}
+                          className={`flex items-center justify-between rounded border px-1.5 py-0.5 font-mono ${
+                            t.ok
+                              ? "border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                              : "border-red-200 bg-red-50/70 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                          }`}
+                        >
+                          <span className="truncate">{t.table}</span>
+                          {t.ok ? (
+                            <span className="inline-flex items-center gap-0.5 shrink-0">
+                              <CheckCircle2 className="h-3 w-3" />
+                              {t.count ?? 0}
+                            </span>
+                          ) : (
+                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
 
             <div className="flex items-center justify-between border-t pt-2.5">
               <a

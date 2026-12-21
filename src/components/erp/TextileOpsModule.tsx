@@ -1389,12 +1389,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 if (!file) return;
                 setScanningTaka(true);
                 try {
-                  const result = await scanDocumentFile(
-                    file,
-                    "taka_slip",
-                    appPrefs.geminiModel,
-                    appPrefs.geminiApiKey,
-                  );
+                  const result = await scanDocumentFile(file, "taka_slip", appPrefs.geminiModel);
                   if (result.rows.length === 0) {
                     toast.error("No Taka rows detected in the document. Try a clearer image.");
                     return;
