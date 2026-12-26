@@ -15,6 +15,10 @@ export function round2(val: number): number {
   return Math.round((Number.isFinite(val) ? val : 0) * 100) / 100;
 }
 
+export function round3(val: number): number {
+  return Math.round((Number.isFinite(val) ? val : 0) * 1000) / 1000;
+}
+
 export function formatINR(val: number): string {
   const num = Number.isFinite(val) ? val : 0;
   return new Intl.NumberFormat("en-IN", {
@@ -142,12 +146,17 @@ export function computeLineItemAmounts(
 export interface VoucherTotals {
   grossAmount: number;
   totalDiscount: number;
+  headerDiscountPct: number;
+  headerDiscountAmt: number;
+  brokeragePct: number;
+  brokerageAmt: number;
   taxableValue: number;
   cgstTotal: number;
   sgstTotal: number;
   igstTotal: number;
   freight: number;
   loading: number;
+  insurance: number;
   otherExpenses: number;
   roundOff: number;
   grandTotal: number;
@@ -155,21 +164,58 @@ export interface VoucherTotals {
 
 export function computeVoucherTotals(
   items: VoucherLineItem[],
-  extras: { freight?: number; loading?: number; otherExpenses?: number; autoRoundOff?: boolean },
+  extras: {
+    freight?: number;
+    loading?: number;
+    insurance?: number;
+    otherExpenses?: number;
+    headerDiscountPct?: number;
+    brokeragePct?: number;
+    autoRoundOff?: boolean;
+    isNonGstMemo?: boolean;
+  },
 ): VoucherTotals {
-  const taxableValue = round2(items.reduce((s, x) => s + x.taxableAmount, 0));
-  const totalDiscount = round2(items.reduce((s, x) => s + x.discountAmt, 0));
-  const grossAmount = round2(taxableValue + totalDiscount);
-  const cgstTotal = round2(items.reduce((s, x) => s + x.cgst, 0));
-  const sgstTotal = round2(items.reduce((s, x) => s + x.sgst, 0));
-  const igstTotal = round2(items.reduce((s, x) => s + x.igst, 0));
+  const lineTaxableValue = round2(items.reduce((s, x) => s + x.taxableAmount, 0));
+  const lineDiscount = round2(items.reduce((s, x) => s + x.discountAmt, 0));
+  const grossAmount = round2(lineTaxableValue + lineDiscount);
+  const headerDiscountPct = Math.max(0, Number(extras.headerDiscountPct ?? 0));
+  // NEWTECH cenbill.rpt / prithsalpurgen.rpt: Sal_DisAmt = ROUND(Sal_Amt * Sal_DisRt / 100, 0)
+  const headerDiscountAmt =
+    headerDiscountPct > 0 ? Math.round((lineTaxableValue * headerDiscountPct) / 100) : 0;
+  const taxableValue = Math.max(0, round2(lineTaxableValue - headerDiscountAmt));
+  const totalDiscount = round2(lineDiscount + headerDiscountAmt);
+
+  // Scale GST proportionally if a header discount reduces taxable value
+  const taxScale = lineTaxableValue > 0 ? taxableValue / lineTaxableValue : 1;
+  const cgstTotal = extras.isNonGstMemo
+    ? 0
+    : round2(items.reduce((s, x) => s + x.cgst, 0) * taxScale);
+  const sgstTotal = extras.isNonGstMemo
+    ? 0
+    : round2(items.reduce((s, x) => s + x.sgst, 0) * taxScale);
+  const igstTotal = extras.isNonGstMemo
+    ? 0
+    : round2(items.reduce((s, x) => s + x.igst, 0) * taxScale);
+
+  // NEWTECH cenbill.rpt: BrAmt = Sal_Amt * 0.01 * Sal_End (tracked separately; not deducted from GST net)
+  const brokeragePct = Math.max(0, Number(extras.brokeragePct ?? 0));
+  const brokerageAmt = brokeragePct > 0 ? round2((lineTaxableValue * brokeragePct) / 100) : 0;
+
   const lineOther = round2(items.reduce((s, x) => s + x.otherCharges, 0));
   const freight = round2(Number(extras.freight ?? 0));
   const loading = round2(Number(extras.loading ?? 0));
+  const insurance = round2(Number(extras.insurance ?? 0));
   const otherExpenses = round2(Number(extras.otherExpenses ?? 0) + lineOther);
 
   const rawTotal = round2(
-    taxableValue + cgstTotal + sgstTotal + igstTotal + freight + loading + otherExpenses,
+    taxableValue +
+      cgstTotal +
+      sgstTotal +
+      igstTotal +
+      freight +
+      loading +
+      insurance +
+      otherExpenses,
   );
   const rounded = extras.autoRoundOff !== false ? Math.round(rawTotal) : rawTotal;
   const roundOff = round2(rounded - rawTotal);
@@ -178,16 +224,34 @@ export function computeVoucherTotals(
   return {
     grossAmount,
     totalDiscount,
+    headerDiscountPct,
+    headerDiscountAmt,
+    brokeragePct,
+    brokerageAmt,
     taxableValue,
     cgstTotal,
     sgstTotal,
     igstTotal,
     freight,
     loading,
+    insurance,
     otherExpenses,
     roundOff,
     grandTotal,
   };
+}
+
+/**
+ * NEWTECH Section 6.1: Memo / Proforma / Discount-only bills (e.g. SAL1P, SAL1PP)
+ * are excluded from final AccLedger double-entry postings and ItemMst.I_RQty stock updates.
+ */
+export function isMemoVoucher(voucher: VoucherRecord): boolean {
+  const details = voucher.details ?? {};
+  if (details["isMemo"] === true) return true;
+  const bookCode = String(details["bookCode"] || details["salType"] || "")
+    .trim()
+    .toUpperCase();
+  return /^SAL.*P+$/.test(bookCode);
 }
 
 export function buildDoubleEntryPostings(params: {
@@ -197,6 +261,7 @@ export function buildDoubleEntryPostings(params: {
 }): Omit<LedgerEntry, "createdAt">[] {
   const { workspaceId, ownerId, voucher } = params;
   if (voucher.status === "cancelled" || voucher.status === "draft") return [];
+  if (isMemoVoucher(voucher)) return [];
 
   const details = voucher.details ?? {};
   const entryDate = voucher.voucherDate;
@@ -754,6 +819,7 @@ export function buildStockLedgerMovements(params: {
   const { workspaceId, ownerId, voucher, items } = params;
   if (voucher.status === "cancelled" || voucher.status === "draft") return [];
   if (voucher.voucherType === "purchase_order") return [];
+  if (isMemoVoucher(voucher)) return [];
 
   if (voucher.voucherType === "sales" && voucher.details?.["fromChallanId"]) {
     return [];
@@ -1128,6 +1194,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   requireChallanForSales: true,
   autoBeamFromPurchase: true,
   autoDeductBeamOnTaka: true,
+  autoDeductWeftYarnOnTaka: true,
   autoMarkTakaDeliveredOnChallan: true,
   autoRoundOff: true,
   enabledModules: {
@@ -1209,6 +1276,10 @@ export function mergeAppPreferences(raw?: Record<string, unknown> | null): AppPr
       src["autoDeductBeamOnTaka"],
       DEFAULT_APP_PREFERENCES.autoDeductBeamOnTaka,
     ),
+    autoDeductWeftYarnOnTaka: boolOr(
+      src["autoDeductWeftYarnOnTaka"],
+      DEFAULT_APP_PREFERENCES.autoDeductWeftYarnOnTaka,
+    ),
     autoMarkTakaDeliveredOnChallan: boolOr(
       src["autoMarkTakaDeliveredOnChallan"],
       DEFAULT_APP_PREFERENCES.autoMarkTakaDeliveredOnChallan,
@@ -1283,28 +1354,908 @@ export function computeOverdueInterest(params: {
   dueDate: string;
   asOfDate: string;
   monthlyRatePct?: number;
+  annualRatePct?: number;
+  basis?: "monthly_30" | "annual_365";
 }): {
   overdueDays: number;
   monthlyRatePct: number;
+  annualRatePct: number;
   interestAmount: number;
+  perDayInterest: number;
 } {
   const principal = Math.max(0, Number(params.principal) || 0);
+  const basis = params.basis ?? "monthly_30";
   const monthlyRatePct =
     params.monthlyRatePct !== undefined && Number.isFinite(params.monthlyRatePct)
       ? Math.max(0, params.monthlyRatePct)
-      : DEFAULT_INTEREST_RATE_MONTHLY_PCT;
+      : params.annualRatePct !== undefined && Number.isFinite(params.annualRatePct)
+        ? round2(Math.max(0, params.annualRatePct) / 12)
+        : DEFAULT_INTEREST_RATE_MONTHLY_PCT;
+  const annualRatePct =
+    params.annualRatePct !== undefined && Number.isFinite(params.annualRatePct)
+      ? Math.max(0, params.annualRatePct)
+      : round2(monthlyRatePct * 12);
+
+  const perDayInterest =
+    principal > 0 && annualRatePct > 0
+      ? basis === "annual_365"
+        ? round2((principal * (annualRatePct / 100)) / 365)
+        : round2((principal * (monthlyRatePct / 100)) / 30)
+      : 0;
+
   if (!params.dueDate || !params.asOfDate) {
-    return { overdueDays: 0, monthlyRatePct, interestAmount: 0 };
+    return { overdueDays: 0, monthlyRatePct, annualRatePct, interestAmount: 0, perDayInterest };
   }
   const dueMs = new Date(`${params.dueDate}T00:00:00Z`).getTime();
   const asOfMs = new Date(`${params.asOfDate}T00:00:00Z`).getTime();
   if (Number.isNaN(dueMs) || Number.isNaN(asOfMs)) {
-    return { overdueDays: 0, monthlyRatePct, interestAmount: 0 };
+    return { overdueDays: 0, monthlyRatePct, annualRatePct, interestAmount: 0, perDayInterest };
   }
   const overdueDays = Math.max(0, Math.floor((asOfMs - dueMs) / 86400000));
-  if (overdueDays <= 0 || principal <= 0 || monthlyRatePct <= 0) {
-    return { overdueDays, monthlyRatePct, interestAmount: 0 };
+  if (overdueDays <= 0 || principal <= 0) {
+    return { overdueDays, monthlyRatePct, annualRatePct, interestAmount: 0, perDayInterest };
   }
-  const interestAmount = round2((principal * (monthlyRatePct / 100) * overdueDays) / 30);
-  return { overdueDays, monthlyRatePct, interestAmount };
+  const interestAmount =
+    basis === "annual_365"
+      ? round2((principal * (annualRatePct / 100) * overdueDays) / 365)
+      : round2((principal * (monthlyRatePct / 100) * overdueDays) / 30);
+  return { overdueDays, monthlyRatePct, annualRatePct, interestAmount, perDayInterest };
+}
+
+// =============================================================================
+// NEWTECH (INFO19) Architecture, Reference Codes & Formula Engine
+// Source: architecture_f3376001.md
+// =============================================================================
+
+export const NEWTECH_DEFAULT_ANNUAL_INTEREST_PCT = 24;
+
+export interface NewtechBookCode {
+  code: string;
+  label: string;
+  voucherType: VoucherRecord["voucherType"];
+  isMemo: boolean;
+  sign: 1 | -1;
+  gstNote: string;
+}
+
+export const NEWTECH_BOOK_CODES: readonly NewtechBookCode[] = [
+  {
+    code: "SAL1",
+    label: "SAL1 — GST Sales (5%)",
+    voucherType: "sales",
+    isMemo: false,
+    sign: 1,
+    gstNote: "CGST 2.5% + SGST 2.5%",
+  },
+  {
+    code: "SAL1P",
+    label: "SAL1P — Memo Sales (5% Proforma)",
+    voucherType: "sales",
+    isMemo: true,
+    sign: 1,
+    gstNote: "Excluded from AccLedger & Stock",
+  },
+  {
+    code: "SAL1PP",
+    label: "SAL1PP — Non-GST Discount Memo",
+    voucherType: "sales",
+    isMemo: true,
+    sign: 1,
+    gstNote: "0% GST, Discount Only, Excluded",
+  },
+  {
+    code: "SALGEN",
+    label: "SALGEN — General / Service Sales",
+    voucherType: "sales",
+    isMemo: false,
+    sign: 1,
+    gstNote: "General Sales",
+  },
+  {
+    code: "RETSAL",
+    label: "RETSAL (RET*) — Sales Return",
+    voucherType: "sales_return",
+    isMemo: false,
+    sign: -1,
+    gstNote: "Stock +",
+  },
+  {
+    code: "PUR4",
+    label: "PUR4 — GST Purchase (12% / Yarn)",
+    voucherType: "purchase",
+    isMemo: false,
+    sign: -1,
+    gstNote: "Stored negative in legacy SalesMst",
+  },
+  {
+    code: "PURGEN",
+    label: "PURGEN — General Expense Purchase",
+    voucherType: "purchase",
+    isMemo: false,
+    sign: -1,
+    gstNote: "Stock +",
+  },
+  {
+    code: "PURMIL",
+    label: "PURMIL — Millgin / Store Purchase",
+    voucherType: "purchase",
+    isMemo: false,
+    sign: -1,
+    gstNote: "Stock +",
+  },
+  {
+    code: "RETPUR",
+    label: "RETPUR (RPT*) — Purchase Return",
+    voucherType: "purchase_return",
+    isMemo: false,
+    sign: 1,
+    gstNote: "Stock -",
+  },
+] as const;
+
+export function getNewtechLedTypeCode(voucherType: string, paymentMode?: string): string {
+  const mode = String(paymentMode || "").toLowerCase();
+  switch (voucherType) {
+    case "sales":
+      return "SAL1";
+    case "sales_return":
+      return "RETSAL";
+    case "purchase":
+      return "PUR4";
+    case "purchase_return":
+      return "RETPUR";
+    case "receipt":
+      return mode === "cash" ? "CASRCT" : "BNKRCT";
+    case "payment":
+      return mode === "cash" ? "CASPMT" : "BNKPMT";
+    case "journal":
+      return "JOURNL";
+    case "contra":
+      return "BNKTRF";
+    case "debit_note":
+      return "DBNOTE";
+    case "credit_note":
+      return "CRNOTE";
+    case "opening_balance":
+      return "OPNBAL";
+    case "expense":
+      return mode === "cash" ? "CASPMT" : "BNKPMT";
+    case "income":
+      return mode === "cash" ? "CASRCT" : "BNKRCT";
+    default:
+      return voucherType.toUpperCase().slice(0, 6);
+  }
+}
+
+/**
+ * NEWTECH Section 5.4: Running Ledger Balance formatting.
+ * Signed convention: Debit (DB) > 0, Credit (CR) < 0.
+ */
+export function formatDrCrBalance(signedAmount: number): {
+  absAmount: number;
+  side: "DB" | "CR";
+  formatted: string;
+} {
+  const val = round2(signedAmount);
+  const side: "DB" | "CR" = val < 0 ? "CR" : "DB";
+  const absAmount = Math.abs(val);
+  return {
+    absAmount,
+    side,
+    formatted: `${formatINR(absAmount)} ${side}`,
+  };
+}
+
+/**
+ * NEWTECH Section 2.2 & 5.2: Maps clean LoomLedger GST voucher fields to legacy SalesMst columns.
+ * Always keeps clean cgst/sgst/igst/discount separated in LoomLedger while exposing exact legacy parity.
+ */
+export interface NewtechLegacySalesMapping {
+  SAL_TYPE: string;
+  Sal_Amt: number;
+  Sal_DisRt: number;
+  Sal_DisAmt: number;
+  SAL_NCCD: number;
+  SAL_NCCDAMT: number;
+  SAL_TXVAT: number;
+  SAL_TXAMT: number;
+  Sal_NetAmt: number;
+  postsToAccLedger: boolean;
+  updatesStockQty: boolean;
+}
+
+export function getNewtechLegacySalesMapping(voucher: VoucherRecord): NewtechLegacySalesMapping {
+  const details = voucher.details ?? {};
+  const defaultCode =
+    voucher.voucherType === "purchase"
+      ? "PUR4"
+      : voucher.voucherType === "purchase_return"
+        ? "RETPUR"
+        : voucher.voucherType === "sales_return"
+          ? "RETSAL"
+          : String(details["taxMode"] || "") === "Non-GST"
+            ? "SAL1PP"
+            : "SAL1";
+  const salType = String(details["bookCode"] || details["salType"] || defaultCode)
+    .trim()
+    .toUpperCase();
+  const taxable = round2(Number(details["taxableValue"] ?? voucher.grandTotal));
+  const cgst = Math.round(Number(details["cgstTotal"] ?? 0));
+  const sgst = Math.round(Number(details["sgstTotal"] ?? 0));
+  const disRt = Number(details["headerDiscountPct"] ?? 0);
+  const isMemo = isMemoVoucher(voucher);
+  const halfRate = taxable > 0 ? round2(((cgst + sgst) / 2 / taxable) * 100) : 0;
+
+  if (salType === "SAL1PP") {
+    const netMemo = Math.round(taxable * (1 - disRt / 100));
+    return {
+      SAL_TYPE: salType,
+      Sal_Amt: taxable,
+      Sal_DisRt: disRt,
+      Sal_DisAmt: Math.round((taxable * disRt) / 100),
+      SAL_NCCD: 0,
+      SAL_NCCDAMT: 0,
+      SAL_TXVAT: 0,
+      SAL_TXAMT: 0,
+      Sal_NetAmt: netMemo,
+      postsToAccLedger: false,
+      updatesStockQty: false,
+    };
+  }
+
+  if (salType === "SAL1P") {
+    return {
+      SAL_TYPE: salType,
+      Sal_Amt: taxable,
+      Sal_DisRt: disRt,
+      Sal_DisAmt: cgst, // legacy SAL1P stores CGST in Sal_DisAmt
+      SAL_NCCD: halfRate,
+      SAL_NCCDAMT: sgst,
+      SAL_TXVAT: halfRate,
+      SAL_TXAMT: 0,
+      Sal_NetAmt: round2(taxable + sgst + cgst),
+      postsToAccLedger: false,
+      updatesStockQty: false,
+    };
+  }
+
+  if (salType.startsWith("PUR")) {
+    return {
+      SAL_TYPE: salType,
+      Sal_Amt: taxable,
+      Sal_DisRt: disRt,
+      Sal_DisAmt: sgst, // legacy PUR4 stores SGST in Sal_DisAmt
+      SAL_NCCD: 0,
+      SAL_NCCDAMT: 0,
+      SAL_TXVAT: halfRate,
+      SAL_TXAMT: cgst,
+      Sal_NetAmt: -Math.abs(round2(taxable + cgst + sgst)), // negative for PUR*
+      postsToAccLedger: !isMemo,
+      updatesStockQty: !isMemo,
+    };
+  }
+
+  return {
+    SAL_TYPE: salType,
+    Sal_Amt: taxable,
+    Sal_DisRt: disRt,
+    Sal_DisAmt: sgst, // legacy SAL1 mirrors SGST in Sal_DisAmt (not subtracted)
+    SAL_NCCD: halfRate,
+    SAL_NCCDAMT: sgst,
+    SAL_TXVAT: halfRate,
+    SAL_TXAMT: cgst,
+    Sal_NetAmt: Math.abs(round2(voucher.grandTotal)),
+    postsToAccLedger: !isMemo,
+    updatesStockQty: !isMemo,
+  };
+}
+
+/**
+ * NEWTECH Section 5.1 & 5.3: Reverse Tax Extraction from tax-inclusive amount.
+ * Supports modern GST slabs (5%, 12%, 18%, 28%) and legacy VAT slabs (4%+1% = 1.05, 12.5%+2.5% = 1.15).
+ */
+export function extractReverseTax(
+  inclusiveAmount: number,
+  primaryRatePct: number,
+  addTaxRatePct = 0,
+): {
+  baseAmount: number;
+  primaryTax: number;
+  addTax: number;
+  cgst: number;
+  sgst: number;
+  totalTax: number;
+} {
+  const gross = Math.max(0, Number(inclusiveAmount) || 0);
+  const pRate = Math.max(0, Number(primaryRatePct) || 0);
+  const aRate = Math.max(0, Number(addTaxRatePct) || 0);
+  const divisor = 1 + (pRate + aRate) / 100;
+  const baseAmount = round2(gross / divisor);
+  const primaryTax = round2(baseAmount * (pRate / 100));
+  const addTax = round2(baseAmount * (aRate / 100));
+  const totalTax = round2(primaryTax + addTax);
+  const cgst = round2(primaryTax / 2);
+  const sgst = round2(primaryTax - cgst);
+  return { baseAmount, primaryTax, addTax, cgst, sgst, totalTax };
+}
+
+/**
+ * NEWTECH Section 5.3: ChargesMst (21-row Local Excise/VAT & Import Duty Engine).
+ */
+export interface ChargeMstDefinition {
+  id: number;
+  name: string;
+  scope: "Local" | "Import" | "Both";
+  sign: "+" | "-" | "";
+  formula: string;
+  note?: string;
+}
+
+export const CHARGES_MST_DEFINITIONS: readonly ChargeMstDefinition[] = [
+  { id: 1, name: "BED", scope: "Local", sign: "+", formula: "G * P1 / 100" },
+  { id: 2, name: "AED", scope: "Local", sign: "+", formula: "Manual / rate-based" },
+  { id: 3, name: "NCCD", scope: "Local", sign: "+", formula: "G * P3 / 100" },
+  { id: 4, name: "ED CESS", scope: "Local", sign: "+", formula: "(A1 + A2 + A3) * P4 / 100" },
+  { id: 5, name: "S & H CESS", scope: "Local", sign: "+", formula: "(A1 + A2 + A3) * P5 / 100" },
+  {
+    id: 6,
+    name: "CST",
+    scope: "Local",
+    sign: "+",
+    formula: "(G + A1 + A2 + A3 + A4 + A5 + A8 + A10) * P6 / 100",
+  },
+  { id: 7, name: "FREIGHT", scope: "Local", sign: "+", formula: "Flat amount" },
+  { id: 8, name: "OTHERS", scope: "Local", sign: "+", formula: "Flat amount" },
+  { id: 9, name: "INSURANCE", scope: "Local", sign: "+", formula: "Flat amount" },
+  { id: 10, name: "DISCOUNT", scope: "Local", sign: "-", formula: "Flat amount (subtracted)" },
+  {
+    id: 11,
+    name: "VAT",
+    scope: "Local",
+    sign: "+",
+    formula: "(G + A1 + A2 + A3 + A4 + A5 + A7 + A8 + A10) * P11 / 100",
+  },
+  { id: 12, name: "CUSTOM DUTY", scope: "Import", sign: "+", formula: "(G * P12) / 100" },
+  { id: 13, name: "N.C.C.D", scope: "Import", sign: "+", formula: "((G + A12) * P13) / 100" },
+  {
+    id: 14,
+    name: "EXCISE DUTY ON TOTAL VALUE",
+    scope: "Import",
+    sign: "+",
+    formula: "((G + A12 + A13) * P14) / 100",
+  },
+  { id: 15, name: "CESS", scope: "Import", sign: "+", formula: "((G + A12) * P15) / 100" },
+  {
+    id: 16,
+    name: "EDUCATIONAL CESS ON CVD1",
+    scope: "Import",
+    sign: "+",
+    formula: "((A14 + A15) * P17) / 100",
+    note: "Legacy swaps P17/P16 with row 17",
+  },
+  {
+    id: 17,
+    name: "EDUCATIONAL CESS ON CVD2",
+    scope: "Import",
+    sign: "+",
+    formula: "((A14 + A15) * P16) / 100",
+    note: "Legacy swaps P16/P17 with row 16",
+  },
+  {
+    id: 18,
+    name: "CUSTOME CESS1",
+    scope: "Import",
+    sign: "+",
+    formula: "(A12 + A13 + A14 + A15 + A16 + A17) * P18 / 100",
+  },
+  {
+    id: 19,
+    name: "CUSTOME CESS2",
+    scope: "Import",
+    sign: "+",
+    formula: "(A12 + A13 + A14 + A15 + A16 + A17) * P19 / 100",
+  },
+  { id: 20, name: "ADDL. DUTY", scope: "Import", sign: "+", formula: "(G + A12..A19) * P20 / 100" },
+  { id: 21, name: "P & F CHARGES", scope: "Both", sign: "+", formula: "Flat amount" },
+] as const;
+
+export function computeChargesMst(
+  gross: number,
+  rates: Partial<Record<number, number>>,
+  flatAmounts: Partial<Record<number, number>> = {},
+  options: { emulateLegacyCvdSwap?: boolean } = {},
+): {
+  gross: number;
+  amounts: Record<number, number>;
+  localTotal: number;
+  importTotal: number;
+  netTotal: number;
+} {
+  const G = round2(Math.max(0, Number(gross) || 0));
+  const P = (id: number) => Number(rates[id] ?? 0);
+  const F = (id: number) => Number(flatAmounts[id] ?? 0);
+  const A: Record<number, number> = {};
+
+  // Local engine (1..11)
+  A[1] = round2((G * P(1)) / 100);
+  A[2] = round2(F(2));
+  A[3] = round2((G * P(3)) / 100);
+  A[4] = round2(((A[1] + A[2] + A[3]) * P(4)) / 100);
+  A[5] = round2(((A[1] + A[2] + A[3]) * P(5)) / 100);
+  A[7] = round2(F(7));
+  A[8] = round2(F(8));
+  A[9] = round2(F(9));
+  // Discount is signed negative when flat amount is given positive
+  A[10] = -Math.abs(round2(F(10)));
+  A[6] = round2(((G + A[1] + A[2] + A[3] + A[4] + A[5] + A[8] + A[10]) * P(6)) / 100);
+  A[11] = round2(((G + A[1] + A[2] + A[3] + A[4] + A[5] + A[7] + A[8] + A[10]) * P(11)) / 100);
+
+  // Import engine (12..20)
+  A[12] = round2((G * P(12)) / 100);
+  A[13] = round2(((G + A[12]) * P(13)) / 100);
+  A[14] = round2(((G + A[12] + A[13]) * P(14)) / 100);
+  A[15] = round2(((G + A[12]) * P(15)) / 100);
+  if (options.emulateLegacyCvdSwap) {
+    A[16] = round2(((A[14] + A[15]) * P(17)) / 100);
+    A[17] = round2(((A[14] + A[15]) * P(16)) / 100);
+  } else {
+    A[16] = round2(((A[14] + A[15]) * P(16)) / 100);
+    A[17] = round2(((A[14] + A[15]) * P(17)) / 100);
+  }
+  const impSub = A[12] + A[13] + A[14] + A[15] + A[16] + A[17];
+  A[18] = round2((impSub * P(18)) / 100);
+  A[19] = round2((impSub * P(19)) / 100);
+  A[20] = round2(((G + impSub + A[18] + A[19]) * P(20)) / 100);
+  A[21] = round2(F(21));
+
+  const localTotal = round2(
+    A[1] + A[2] + A[3] + A[4] + A[5] + A[6] + A[7] + A[8] + A[9] + A[10] + A[11],
+  );
+  const importTotal = round2(A[12] + A[13] + A[14] + A[15] + A[16] + A[17] + A[18] + A[19] + A[20]);
+  const netTotal = round2(G + localTotal + importTotal + A[21]);
+  return { gross: G, amounts: A, localTotal, importTotal, netTotal };
+}
+
+/**
+ * NEWTECH Section 6.2: Complete 30-Group Chart of Accounts (patiya2026.mdb -> GroupMst).
+ */
+export interface NewtechAccountGroup {
+  grCode: number;
+  name: string;
+  defType: "D" | "C";
+  primary: "Y" | "N";
+  parentCode: number;
+  gpnp: "GROSS EXPENSE" | "NET EXPENSE" | "GROSS INCOME" | "NET INCOME" | "";
+}
+
+export const NEWTECH_GROUP_MST: readonly NewtechAccountGroup[] = [
+  { grCode: 1, name: "Bank Accounts", defType: "D", primary: "N", parentCode: 5, gpnp: "" },
+  { grCode: 2, name: "Bank o/d Accounts", defType: "C", primary: "N", parentCode: 15, gpnp: "" },
+  { grCode: 3, name: "Capital Account", defType: "C", primary: "Y", parentCode: 0, gpnp: "" },
+  { grCode: 4, name: "Cash-In-Hand", defType: "D", primary: "N", parentCode: 5, gpnp: "" },
+  { grCode: 5, name: "Current Assets", defType: "D", primary: "Y", parentCode: 0, gpnp: "" },
+  { grCode: 6, name: "Current Liabilities", defType: "C", primary: "Y", parentCode: 0, gpnp: "" },
+  { grCode: 7, name: "Duties & Taxes", defType: "D", primary: "N", parentCode: 6, gpnp: "" },
+  {
+    grCode: 8,
+    name: "Expenses (Direct/Mfr.)",
+    defType: "D",
+    primary: "N",
+    parentCode: 21,
+    gpnp: "GROSS EXPENSE",
+  },
+  {
+    grCode: 9,
+    name: "Expenses (Indirect/Non Opr.)",
+    defType: "D",
+    primary: "N",
+    parentCode: 21,
+    gpnp: "NET EXPENSE",
+  },
+  { grCode: 10, name: "Fixed Assets", defType: "D", primary: "Y", parentCode: 0, gpnp: "" },
+  {
+    grCode: 11,
+    name: "Income (Direct/Opr.)",
+    defType: "C",
+    primary: "N",
+    parentCode: 21,
+    gpnp: "GROSS INCOME",
+  },
+  {
+    grCode: 12,
+    name: "Income (Indirect/Non Opr.)",
+    defType: "C",
+    primary: "N",
+    parentCode: 21,
+    gpnp: "NET INCOME",
+  },
+  { grCode: 13, name: "Investments", defType: "D", primary: "Y", parentCode: 0, gpnp: "" },
+  {
+    grCode: 14,
+    name: "Loans & Advances (Asset)",
+    defType: "D",
+    primary: "N",
+    parentCode: 5,
+    gpnp: "",
+  },
+  { grCode: 15, name: "Loans (Liability)", defType: "C", primary: "Y", parentCode: 0, gpnp: "" },
+  {
+    grCode: 16,
+    name: "Pre-Operative Expenses",
+    defType: "D",
+    primary: "Y",
+    parentCode: 0,
+    gpnp: "",
+  },
+  { grCode: 17, name: "Profit & Loss", defType: "D", primary: "Y", parentCode: 0, gpnp: "" },
+  {
+    grCode: 18,
+    name: "Provisions / Expenses Payable",
+    defType: "C",
+    primary: "N",
+    parentCode: 6,
+    gpnp: "",
+  },
+  {
+    grCode: 19,
+    name: "Purchase",
+    defType: "D",
+    primary: "N",
+    parentCode: 21,
+    gpnp: "GROSS INCOME",
+  },
+  { grCode: 20, name: "Reserves & Surplus", defType: "C", primary: "N", parentCode: 3, gpnp: "" },
+  {
+    grCode: 21,
+    name: "Revenue Accounts",
+    defType: "C",
+    primary: "Y",
+    parentCode: 0,
+    gpnp: "GROSS INCOME",
+  },
+  { grCode: 22, name: "Sale", defType: "C", primary: "N", parentCode: 21, gpnp: "GROSS INCOME" },
+  { grCode: 23, name: "Secured Loans", defType: "C", primary: "N", parentCode: 15, gpnp: "" },
+  {
+    grCode: 24,
+    name: "Securities & Deposits",
+    defType: "D",
+    primary: "N",
+    parentCode: 5,
+    gpnp: "",
+  },
+  {
+    grCode: 25,
+    name: "Stock-in-Hand",
+    defType: "D",
+    primary: "N",
+    parentCode: 5,
+    gpnp: "GROSS INCOME",
+  },
+  { grCode: 26, name: "Sundry Creditors", defType: "C", primary: "N", parentCode: 6, gpnp: "" },
+  { grCode: 27, name: "Sundry Debtors", defType: "D", primary: "N", parentCode: 5, gpnp: "" },
+  { grCode: 28, name: "Suspense Account", defType: "C", primary: "Y", parentCode: 0, gpnp: "" },
+  { grCode: 29, name: "Unsecured Loans", defType: "C", primary: "N", parentCode: 15, gpnp: "" },
+  {
+    grCode: 35,
+    name: "CLOSING STOCK",
+    defType: "D",
+    primary: "N",
+    parentCode: 6,
+    gpnp: "GROSS INCOME",
+  },
+] as const;
+
+export function mapAccountGroupToNewtechCode(accountGroup: string): number {
+  const g = accountGroup.trim().toLowerCase();
+  if (g === "bank" || g.includes("bank account")) return 1;
+  if (g.includes("cash")) return 4;
+  if (g.includes("sundry debtor")) return 27;
+  if (g.includes("sundry creditor")) return 26;
+  if (g.includes("duties") || g.includes("tax")) return 7;
+  if (g.includes("sales")) return 22;
+  if (g.includes("purchase")) return 19;
+  if (g.includes("direct expense")) return 8;
+  if (g.includes("indirect expense")) return 9;
+  if (g.includes("direct income")) return 11;
+  if (g.includes("indirect income")) return 12;
+  if (g.includes("capital")) return 3;
+  if (g.includes("fixed asset")) return 10;
+  if (g.includes("current asset")) return 5;
+  if (g.includes("stock")) return 25;
+  return 28; // Suspense / General fallback
+}
+
+/**
+ * NEWTECH Section 5.5: Textile Production Formulas
+ */
+export function computeBeamShortagePct(
+  totalMeter: number,
+  receivedMeter: number,
+  openingMeter = 0,
+): number {
+  const tot = Number(totalMeter) || 0;
+  const op = Number(openingMeter) || 0;
+  const rec = Number(receivedMeter) || 0;
+  const denom = tot === 0 ? 1 : tot;
+  return round2(((tot - op - rec) / denom) * 100);
+}
+
+export function computeMeterPerKgAverage(totalMeter: number, totalWeightKg: number): number {
+  const mtr = Number(totalMeter) || 0;
+  const wt = Number(totalWeightKg) || 0;
+  return round2(mtr / (wt === 0 ? 1 : wt));
+}
+
+export function computeKarigarWeavingSalary(totalTakaMeters: number, beamItemRate: number): number {
+  return round2(Math.max(0, Number(totalTakaMeters) || 0) * Math.max(0, Number(beamItemRate) || 0));
+}
+
+export function computeRawToFinishedRates(
+  netPurchaseCost: number,
+  labourSalePct: number,
+  labourPurchasePct: number,
+): { saleRate: number; purchaseRate: number } {
+  const pNet = Math.max(0, Number(netPurchaseCost) || 0);
+  return {
+    saleRate: round2(pNet - pNet * 0.01 * (Number(labourSalePct) || 0)),
+    purchaseRate: round2(pNet - pNet * 0.01 * (Number(labourPurchasePct) || 0)),
+  };
+}
+
+export function computeVat201NetPayable(params: {
+  grossTurnover: number;
+  exemptions: number;
+  outputTax: number;
+  broughtForwardItc: number;
+  currentAdmissibleItc: number;
+  cstAdjustment?: number;
+  interest?: number;
+  penalty?: number;
+}): {
+  netTaxableTurnover: number;
+  totalItc: number;
+  netPayable: number;
+} {
+  const netTaxableTurnover = Math.max(
+    0,
+    round2((Number(params.grossTurnover) || 0) - (Number(params.exemptions) || 0)),
+  );
+  const totalItc = round2(
+    (Number(params.broughtForwardItc) || 0) + (Number(params.currentAdmissibleItc) || 0),
+  );
+  const netPayable = round2(
+    (Number(params.outputTax) || 0) -
+      totalItc -
+      (Number(params.cstAdjustment) || 0) +
+      (Number(params.interest) || 0) +
+      (Number(params.penalty) || 0),
+  );
+  return { netTaxableTurnover, totalItc, netPayable };
+}
+
+// ---------------------------------------------------------------------------
+// Item-Wise Weft Yarn Recipe & Store Room Carton Auto-Deduction Engine
+// ---------------------------------------------------------------------------
+
+export interface WeftYarnRecipe {
+  yarnItemId: string;
+  yarnItemCode: string;
+  yarnItemName: string;
+  yarnCategory: string;
+  source: "store" | "stock";
+  perMeterValue: number;
+  perMeterUnit: "g" | "kg";
+  kgPerMeter: number;
+  wastagePct: number;
+  kgPerCarton: number;
+  yarnUnit: string;
+  yarnRate: number;
+}
+
+export interface WeftYarnUsageResult {
+  meter: number;
+  baseKg: number;
+  totalKg: number;
+  deductQty: number;
+  cartonsUsed: number;
+  deductUnit: string;
+  isCartonConverted: boolean;
+  needsKgPerCarton: boolean;
+  source: "store" | "stock";
+  yarnItemId: string;
+  yarnItemCode: string;
+  yarnItemName: string;
+  yarnCategory: string;
+  yarnRate: number;
+  kgPerCarton: number;
+  kgPerMeter: number;
+  wastagePct: number;
+  estimatedValue: number;
+}
+
+export function isWeftCartonUnit(unit: string): boolean {
+  const u = (unit || "").trim().toLowerCase();
+  return (
+    u === "carton" ||
+    u === "ctn" ||
+    u === "box" ||
+    u === "bag" ||
+    u === "packet" ||
+    u === "bundle" ||
+    u === "cone"
+  );
+}
+
+export function resolveItemForTaka(
+  masters: MasterRecord[],
+  taka: {
+    quality?: string;
+    details?: Record<string, unknown>;
+  },
+): MasterRecord | undefined {
+  const nonStoreItems = masters.filter((m) => m.masterType === "item" && m.subType !== "store");
+  const detItemId = String(taka.details?.["itemId"] || "").trim();
+  if (detItemId) {
+    const byId = nonStoreItems.find((m) => m.id === detItemId);
+    if (byId) return byId;
+  }
+  const detItemName = String(taka.details?.["itemName"] || "")
+    .trim()
+    .toLowerCase();
+  if (detItemName) {
+    const byName = nonStoreItems.find((m) => m.name.trim().toLowerCase() === detItemName);
+    if (byName) return byName;
+  }
+  const qKey = (taka.quality || "").trim().toLowerCase();
+  if (qKey) {
+    const byExactName = nonStoreItems.find((m) => m.name.trim().toLowerCase() === qKey);
+    if (byExactName) return byExactName;
+    const byQuality = nonStoreItems.find(
+      (m) =>
+        String(m.details?.["quality"] || "")
+          .trim()
+          .toLowerCase() === qKey,
+    );
+    if (byQuality) return byQuality;
+  }
+  return undefined;
+}
+
+export function getSelectableWeftYarnItems(masters: MasterRecord[]): {
+  storeYarns: MasterRecord[];
+  stockYarns: MasterRecord[];
+} {
+  const storeYarns = masters
+    .filter((m) => m.masterType === "item" && m.subType === "store" && m.active !== false)
+    .sort((a, b) => {
+      const aIsYarn = String(a.details?.["category"] || "")
+        .toLowerCase()
+        .includes("yarn")
+        ? 0
+        : 1;
+      const bIsYarn = String(b.details?.["category"] || "")
+        .toLowerCase()
+        .includes("yarn")
+        ? 0
+        : 1;
+      if (aIsYarn !== bIsYarn) return aIsYarn - bIsYarn;
+      return a.name.localeCompare(b.name);
+    });
+
+  const stockYarns = masters
+    .filter((m) => m.masterType === "item" && m.subType !== "store" && m.active !== false)
+    .filter((m) => {
+      const cat = String(m.details?.["category"] || "").toLowerCase();
+      const u = String(m.details?.["unit"] || "").toLowerCase();
+      return (
+        cat.includes("yarn") ||
+        cat.includes("cone") ||
+        cat.includes("raw") ||
+        isKgUnit(u) ||
+        isWeftCartonUnit(u)
+      );
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  return { storeYarns, stockYarns };
+}
+
+export function getWeftYarnRecipeForItem(
+  item: MasterRecord | undefined,
+  masters: MasterRecord[],
+): WeftYarnRecipe | null {
+  if (!item) return null;
+  const d = item.details ?? {};
+  const yarnItemId = String(d["weftYarnItemId"] || "").trim();
+  const rawPerMeter = Number(d["weftYarnPerMeter"] ?? 0);
+  if (!yarnItemId || !Number.isFinite(rawPerMeter) || rawPerMeter <= 0) return null;
+
+  const perMeterUnit: "g" | "kg" = d["weftYarnPerMeterUnit"] === "kg" ? "kg" : "g";
+  const kgPerMeter = perMeterUnit === "kg" ? rawPerMeter : rawPerMeter / 1000;
+  const wastagePct = Math.max(0, Number(d["weftWastagePct"] ?? 0) || 0);
+
+  const yarnRec = masters.find((m) => m.id === yarnItemId && m.masterType === "item");
+  const isStore = yarnRec?.subType === "store" || String(d["weftYarnSource"] || "") === "store";
+  const yarnUnit = String(
+    yarnRec?.details?.["unit"] || d["weftYarnUnit"] || (isStore ? "Carton" : "kg"),
+  );
+  const kgPerCarton = Math.max(
+    0,
+    Number(yarnRec?.details?.["kgPerCarton"] ?? d["weftKgPerCarton"] ?? 0) || 0,
+  );
+  const yarnRate = Math.max(
+    0,
+    Number(yarnRec?.details?.["rate"] ?? yarnRec?.details?.["purchaseRate"] ?? 0) || 0,
+  );
+
+  return {
+    yarnItemId,
+    yarnItemCode: yarnRec?.code || "",
+    yarnItemName: yarnRec?.name || String(d["weftYarnItemName"] || "Weft Yarn"),
+    yarnCategory: String(yarnRec?.details?.["category"] || "Yarn Stock"),
+    source: isStore ? "store" : "stock",
+    perMeterValue: rawPerMeter,
+    perMeterUnit,
+    kgPerMeter,
+    wastagePct,
+    kgPerCarton,
+    yarnUnit,
+    yarnRate,
+  };
+}
+
+export function calculateWeftYarnUsage(
+  meter: number,
+  recipe: WeftYarnRecipe | null,
+): WeftYarnUsageResult | null {
+  const m = Number(meter) || 0;
+  if (!recipe || m <= 0 || recipe.kgPerMeter <= 0) return null;
+
+  const baseKg = round3(m * recipe.kgPerMeter);
+  const totalKg = round3(baseKg * (1 + recipe.wastagePct / 100));
+  const cartonUnit = isWeftCartonUnit(recipe.yarnUnit);
+
+  let deductQty = totalKg;
+  let cartonsUsed = 0;
+  let deductUnit = recipe.yarnUnit;
+  let isCartonConverted = false;
+  let needsKgPerCarton = false;
+
+  if (cartonUnit) {
+    if (recipe.kgPerCarton > 0) {
+      cartonsUsed = round3(totalKg / recipe.kgPerCarton);
+      deductQty = cartonsUsed;
+      isCartonConverted = true;
+    } else {
+      // No carton weight configured: fall back to kg deduction and flag so user can set kg/carton
+      deductQty = totalKg;
+      deductUnit = "kg";
+      needsKgPerCarton = true;
+    }
+  } else if (isKgUnit(recipe.yarnUnit)) {
+    deductQty = totalKg;
+    cartonsUsed = recipe.kgPerCarton > 0 ? round3(totalKg / recipe.kgPerCarton) : 0;
+    deductUnit = "kg";
+  }
+
+  return {
+    meter: round2(m),
+    baseKg,
+    totalKg,
+    deductQty,
+    cartonsUsed,
+    deductUnit,
+    isCartonConverted,
+    needsKgPerCarton,
+    source: recipe.source,
+    yarnItemId: recipe.yarnItemId,
+    yarnItemCode: recipe.yarnItemCode,
+    yarnItemName: recipe.yarnItemName,
+    yarnCategory: recipe.yarnCategory,
+    yarnRate: recipe.yarnRate,
+    kgPerCarton: recipe.kgPerCarton,
+    kgPerMeter: recipe.kgPerMeter,
+    wastagePct: recipe.wastagePct,
+    estimatedValue: round2(deductQty * recipe.yarnRate),
+  };
 }

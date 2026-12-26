@@ -13,12 +13,16 @@ import {
   buildDoubleEntryPostings,
   buildStockLedgerMovements,
   calculateTakaAverageWet,
+  calculateWeftYarnUsage,
   computeBeamMeterAfterTakaChange,
   DEFAULT_APP_PREFERENCES,
   findActiveBeamForMachine,
+  getWeftYarnRecipeForItem,
   isMeterUnit,
   mergeAppPreferences,
+  resolveItemForTaka,
   round2,
+  round3,
 } from "@/lib/erp-math";
 import { SAMPLE_MASTERS } from "@/lib/sample-seed";
 import {
@@ -1691,7 +1695,7 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     for (const sl of stockLedger) {
       const curr = map.get(sl.itemId) ?? 0;
-      map.set(sl.itemId, round2(curr + Number(sl.stockIn || 0) - Number(sl.stockOut || 0)));
+      map.set(sl.itemId, round3(curr + Number(sl.stockIn || 0) - Number(sl.stockOut || 0)));
     }
     return map;
   }, [masters, stockLedger]);
@@ -2518,26 +2522,133 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
+        const weftStoreId = `weft_store_${id}`;
+        const weftStkId = `weft_stk_${id}`;
+        let nextOperations = prev.operations.filter((o) => o.id !== weftStoreId);
+        let nextStockLedger = prev.stockLedger.filter((s) => s.id !== weftStkId);
+        let weftNote = "";
+
+        if (appPrefs.autoDeductWeftYarnOnTaka && record.status !== "Cancelled" && cleanMeter > 0) {
+          const fabricItem = resolveItemForTaka(prev.masters, record);
+          const recipe = getWeftYarnRecipeForItem(fabricItem, prev.masters);
+          const weftUsage = calculateWeftYarnUsage(cleanMeter, recipe);
+          if (weftUsage) {
+            weftNote = ` · Weft: -${weftUsage.deductQty} ${weftUsage.deductUnit} (${weftUsage.totalKg} kg ${weftUsage.yarnItemName})`;
+            const noteText = `Auto Weft: ${record.takaNumber} · ${weftUsage.meter}m${record.machineNumber ? ` · M${record.machineNumber}` : ""}${newBeamNo ? ` · ${newBeamNo}` : ""} = ${weftUsage.totalKg} kg${weftUsage.isCartonConverted ? ` (${weftUsage.cartonsUsed} ${weftUsage.deductUnit})` : ""}`;
+            if (weftUsage.source === "store") {
+              nextOperations = [
+                {
+                  id: weftStoreId,
+                  workspaceId,
+                  ownerId: LOCAL_OWNER_ID,
+                  opType: "document",
+                  refNumber: `WFT-${record.takaNumber}`.slice(0, 64),
+                  opDate: record.takaDate,
+                  status: "Issued",
+                  details: sanitizeDetails({
+                    recordKind: "store_tx",
+                    txType: "issue",
+                    autoWeft: true,
+                    takaId: id,
+                    takaNumber: record.takaNumber,
+                    machineNumber: record.machineNumber || "",
+                    beamNumber: newBeamNo,
+                    fabricItemId: fabricItem?.id || "",
+                    fabricItemName: fabricItem?.name || record.quality || "",
+                    meter: weftUsage.meter,
+                    baseKg: weftUsage.baseKg,
+                    weftKgUsed: weftUsage.totalKg,
+                    cartonsUsed: weftUsage.cartonsUsed,
+                    kgPerCarton: weftUsage.kgPerCarton,
+                    kgPerMeter: weftUsage.kgPerMeter,
+                    wastagePct: weftUsage.wastagePct,
+                    itemId: weftUsage.yarnItemId,
+                    itemCode: weftUsage.yarnItemCode,
+                    itemName: weftUsage.yarnItemName,
+                    unit: weftUsage.deductUnit,
+                    qty: weftUsage.deductQty,
+                    rate: weftUsage.yarnRate,
+                    total: weftUsage.estimatedValue,
+                    target: record.machineNumber || "Production",
+                    worker: String(record.details["worker"] || ""),
+                    note: noteText,
+                  }),
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                },
+                ...nextOperations,
+              ];
+            } else {
+              nextStockLedger = [
+                ...nextStockLedger,
+                {
+                  id: weftStkId,
+                  workspaceId,
+                  ownerId: LOCAL_OWNER_ID,
+                  entryDate: record.takaDate,
+                  voucherType: "production_weft",
+                  voucherNumber: record.takaNumber,
+                  voucherId: id,
+                  itemId: weftUsage.yarnItemId,
+                  itemName: weftUsage.yarnItemName,
+                  category: weftUsage.yarnCategory,
+                  godown: record.godown || "Main Godown",
+                  stockIn: 0,
+                  stockOut: weftUsage.deductQty,
+                  rate: weftUsage.yarnRate,
+                  value: weftUsage.estimatedValue,
+                  details: sanitizeDetails({
+                    autoWeft: true,
+                    takaId: id,
+                    takaNumber: record.takaNumber,
+                    machineNumber: record.machineNumber || "",
+                    beamNumber: newBeamNo,
+                    fabricItemId: fabricItem?.id || "",
+                    fabricItemName: fabricItem?.name || record.quality || "",
+                    meter: weftUsage.meter,
+                    baseKg: weftUsage.baseKg,
+                    weftKgUsed: weftUsage.totalKg,
+                    cartonsUsed: weftUsage.cartonsUsed,
+                    kgPerCarton: weftUsage.kgPerCarton,
+                    kgPerMeter: weftUsage.kgPerMeter,
+                    wastagePct: weftUsage.wastagePct,
+                    unit: weftUsage.deductUnit,
+                  }),
+                  createdAt: nowIso,
+                },
+              ];
+            }
+          }
+        }
+
         return {
           ...prev,
           takas: existingTaka
             ? prev.takas.map((t) => (t.id === id ? record : t))
             : [...prev.takas, record],
           beams: nextBeams,
-          operations: [
-            makeAuditOp(
-              existingTaka ? "TAKA_UPDATE" : "TAKA_CREATE",
-              `Taka ${data.takaNumber} · ${cleanMeter}m${newBeamNo ? ` (Beam ${newBeamNo})` : ""}`,
-              workspaceId,
-            ),
-            ...prev.operations,
-          ].slice(0, 500),
+          stockLedger: nextStockLedger,
+          operations: (() => {
+            const combined = [
+              makeAuditOp(
+                existingTaka ? "TAKA_UPDATE" : "TAKA_CREATE",
+                `Taka ${data.takaNumber} · ${cleanMeter}m${newBeamNo ? ` (Beam ${newBeamNo})` : ""}${weftNote}`,
+                workspaceId,
+              ),
+              ...nextOperations,
+            ];
+            return [
+              ...combined.filter((o) => o.opType !== "audit_log"),
+              ...combined.filter((o) => o.opType === "audit_log").slice(0, 300),
+            ];
+          })(),
         };
       });
       return id;
     },
     [
       appPrefs.autoDeductBeamOnTaka,
+      appPrefs.autoDeductWeftYarnOnTaka,
       commitAndConfirm,
       takas,
       workspace.takaAvgWeightBasis,
@@ -2623,20 +2734,127 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               };
             })
           : prev.beams;
+        const weftStoreOps: OperationRecord[] = [];
+        const weftStkRows: StockLedgerEntry[] = [];
+        let weftDeductCount = 0;
+
+        if (appPrefs.autoDeductWeftYarnOnTaka) {
+          for (const rec of newRecords) {
+            if (rec.status === "Cancelled" || rec.meter <= 0) continue;
+            const fabricItem = resolveItemForTaka(prev.masters, rec);
+            const recipe = getWeftYarnRecipeForItem(fabricItem, prev.masters);
+            const weftUsage = calculateWeftYarnUsage(rec.meter, recipe);
+            if (!weftUsage) continue;
+            weftDeductCount++;
+            const noteText = `Auto Weft: ${rec.takaNumber} · ${weftUsage.meter}m${rec.machineNumber ? ` · M${rec.machineNumber}` : ""}${rec.beamNumber ? ` · ${rec.beamNumber}` : ""} = ${weftUsage.totalKg} kg${weftUsage.isCartonConverted ? ` (${weftUsage.cartonsUsed} ${weftUsage.deductUnit})` : ""}`;
+            if (weftUsage.source === "store") {
+              weftStoreOps.push({
+                id: `weft_store_${rec.id}`,
+                workspaceId,
+                ownerId: LOCAL_OWNER_ID,
+                opType: "document",
+                refNumber: `WFT-${rec.takaNumber}`.slice(0, 64),
+                opDate: rec.takaDate,
+                status: "Issued",
+                details: sanitizeDetails({
+                  recordKind: "store_tx",
+                  txType: "issue",
+                  autoWeft: true,
+                  takaId: rec.id,
+                  takaNumber: rec.takaNumber,
+                  machineNumber: rec.machineNumber || "",
+                  beamNumber: rec.beamNumber || "",
+                  fabricItemId: fabricItem?.id || "",
+                  fabricItemName: fabricItem?.name || rec.quality || "",
+                  meter: weftUsage.meter,
+                  baseKg: weftUsage.baseKg,
+                  weftKgUsed: weftUsage.totalKg,
+                  cartonsUsed: weftUsage.cartonsUsed,
+                  kgPerCarton: weftUsage.kgPerCarton,
+                  kgPerMeter: weftUsage.kgPerMeter,
+                  wastagePct: weftUsage.wastagePct,
+                  itemId: weftUsage.yarnItemId,
+                  itemCode: weftUsage.yarnItemCode,
+                  itemName: weftUsage.yarnItemName,
+                  unit: weftUsage.deductUnit,
+                  qty: weftUsage.deductQty,
+                  rate: weftUsage.yarnRate,
+                  total: weftUsage.estimatedValue,
+                  target: rec.machineNumber || "Production",
+                  worker: String(rec.details["worker"] || ""),
+                  note: noteText,
+                }),
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              });
+            } else {
+              weftStkRows.push({
+                id: `weft_stk_${rec.id}`,
+                workspaceId,
+                ownerId: LOCAL_OWNER_ID,
+                entryDate: rec.takaDate,
+                voucherType: "production_weft",
+                voucherNumber: rec.takaNumber,
+                voucherId: rec.id,
+                itemId: weftUsage.yarnItemId,
+                itemName: weftUsage.yarnItemName,
+                category: weftUsage.yarnCategory,
+                godown: rec.godown || "Main Godown",
+                stockIn: 0,
+                stockOut: weftUsage.deductQty,
+                rate: weftUsage.yarnRate,
+                value: weftUsage.estimatedValue,
+                details: sanitizeDetails({
+                  autoWeft: true,
+                  takaId: rec.id,
+                  takaNumber: rec.takaNumber,
+                  machineNumber: rec.machineNumber || "",
+                  beamNumber: rec.beamNumber || "",
+                  fabricItemId: fabricItem?.id || "",
+                  fabricItemName: fabricItem?.name || rec.quality || "",
+                  meter: weftUsage.meter,
+                  baseKg: weftUsage.baseKg,
+                  weftKgUsed: weftUsage.totalKg,
+                  cartonsUsed: weftUsage.cartonsUsed,
+                  kgPerCarton: weftUsage.kgPerCarton,
+                  kgPerMeter: weftUsage.kgPerMeter,
+                  wastagePct: weftUsage.wastagePct,
+                  unit: weftUsage.deductUnit,
+                }),
+                createdAt: nowIso,
+              });
+            }
+          }
+        }
+
         return {
           ...prev,
           takas: [...prev.takas, ...newRecords],
           beams: nextBeams,
-          operations: [
-            makeAuditOp("TAKA_BULK_IMPORT", `Added ${count} Taka records`, workspaceId),
-            ...prev.operations,
-          ].slice(0, 500),
+          stockLedger:
+            weftStkRows.length > 0 ? [...prev.stockLedger, ...weftStkRows] : prev.stockLedger,
+          operations: (() => {
+            const combined = [
+              makeAuditOp(
+                "TAKA_BULK_IMPORT",
+                `Added ${count} Taka records${weftDeductCount > 0 ? ` · Auto-deducted weft for ${weftDeductCount} takas` : ""}`,
+                workspaceId,
+              ),
+              ...weftStoreOps,
+              ...prev.operations,
+            ];
+            return [
+              ...combined.filter((o) => o.opType !== "audit_log"),
+              ...combined.filter((o) => o.opType === "audit_log").slice(0, 300),
+            ];
+          })(),
         };
       });
       return count;
     },
     [
       appPrefs.autoDeductBeamOnTaka,
+      appPrefs.autoDeductWeftYarnOnTaka,
       commitAndConfirm,
       takas,
       workspace.takaAvgWeightBasis,
@@ -2676,14 +2894,27 @@ export const ERPProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               })
             : prev.beams;
 
+        const weftStoreId = `weft_store_${id}`;
+        const weftStkId = `weft_stk_${id}`;
         return {
           ...prev,
           takas: prev.takas.filter((t) => t.id !== id),
           beams: nextBeams,
-          operations: [
-            makeAuditOp("TAKA_DELETE", `Deleted taka ${target?.takaNumber || id}`, workspaceId),
-            ...prev.operations,
-          ].slice(0, 500),
+          stockLedger: prev.stockLedger.filter((s) => s.id !== weftStkId),
+          operations: (() => {
+            const combined = [
+              makeAuditOp(
+                "TAKA_DELETE",
+                `Deleted taka ${target?.takaNumber || id} (restored beam & weft stock)`,
+                workspaceId,
+              ),
+              ...prev.operations.filter((o) => o.id !== weftStoreId),
+            ];
+            return [
+              ...combined.filter((o) => o.opType !== "audit_log"),
+              ...combined.filter((o) => o.opType === "audit_log").slice(0, 300),
+            ];
+          })(),
         };
       });
     },

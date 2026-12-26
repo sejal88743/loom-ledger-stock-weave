@@ -24,6 +24,7 @@ import { toast } from "sonner";
 
 import { todayISO, useERP } from "@/contexts/ERPContext";
 import {
+  computeBeamShortagePct,
   computeOverdueInterest,
   DEFAULT_APP_PREFERENCES,
   DEFAULT_INTEREST_RATE_MONTHLY_PCT,
@@ -31,6 +32,7 @@ import {
   formatNumber,
   formatUnitLabel,
   formatWhatsAppPhone,
+  NEWTECH_DEFAULT_ANNUAL_INTEREST_PCT,
   resolvePartyWhatsAppNumber,
   resolveVoucherDueDate,
   round2,
@@ -117,6 +119,7 @@ export const ToolsAdminModule: React.FC<{
     | "purchase"
     | "sales_outstanding"
     | "purchase_outstanding"
+    | "ageing"
     | "interest"
     | "stock"
     | "beam"
@@ -126,6 +129,7 @@ export const ToolsAdminModule: React.FC<{
   const [interestFilter, setInterestFilter] = useState<
     "all" | "pending" | "paid" | "receivable" | "payable"
   >("all");
+  const [interestBasis, setInterestBasis] = useState<"monthly_30" | "annual_365">("monthly_30");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [partyFilter, setPartyFilter] = useState("");
@@ -423,6 +427,68 @@ export const ToolsAdminModule: React.FC<{
           summaryText: `Payable Bills: ${list.length} | Billed: ${formatINR(sumTotal)} | Paid: ${formatINR(sumPaid)} | Total Payable: ${formatINR(sumDue)}`,
         };
       }
+      if (reportType === "ageing") {
+        const asOf = dateTo || todayISO();
+        const asOfMs = new Date(`${asOf}T00:00:00Z`).getTime();
+        const partyById = new Map(
+          masters.filter((m) => m.masterType === "party").map((m) => [m.id, m]),
+        );
+        const rows: (string | number)[][] = [];
+        let b0 = 0;
+        let b31 = 0;
+        let b61 = 0;
+        let b90 = 0;
+        for (const v of filteredVouchers) {
+          if (v.voucherType !== "sales" && v.voucherType !== "purchase") continue;
+          if (v.balanceAmount <= 0.01) continue;
+          const party = v.partyId ? partyById.get(v.partyId) : undefined;
+          const dueDate = resolveVoucherDueDate(v, party);
+          const billMs = new Date(`${v.voucherDate}T00:00:00Z`).getTime();
+          const ageDays = Number.isNaN(billMs)
+            ? 0
+            : Math.max(0, Math.floor((asOfMs - billMs) / 86400000));
+          const amt = round2(v.balanceAmount);
+          const c0 = ageDays <= 30 ? amt : 0;
+          const c31 = ageDays >= 31 && ageDays <= 60 ? amt : 0;
+          const c61 = ageDays >= 61 && ageDays <= 90 ? amt : 0;
+          const c90 = ageDays > 90 ? amt : 0;
+          b0 = round2(b0 + c0);
+          b31 = round2(b31 + c31);
+          b61 = round2(b61 + c61);
+          b90 = round2(b90 + c90);
+          rows.push([
+            v.voucherType === "sales" ? "Receivable" : "Payable",
+            v.voucherNumber,
+            v.voucherDate,
+            dueDate,
+            v.partyName || "",
+            ageDays,
+            c0,
+            c31,
+            c61,
+            c90,
+            amt,
+          ]);
+        }
+        return {
+          title: `Bill Ageing Report (as of ${asOf})`,
+          headers: [
+            "Kind",
+            "Voucher No",
+            "Bill Date",
+            "Due Date",
+            "Party",
+            "Age Days",
+            "0-30 Days",
+            "31-60 Days",
+            "61-90 Days",
+            "90+ Days",
+            "Total Due",
+          ],
+          rows,
+          summaryText: `Bills: ${rows.length} | 0-30: ${formatINR(b0)} | 31-60: ${formatINR(b31)} | 61-90: ${formatINR(b61)} | 90+: ${formatINR(b90)} | Total: ${formatINR(round2(b0 + b31 + b61 + b90))}`,
+        };
+      }
       if (reportType === "interest") {
         const asOf = dateTo || todayISO();
         const partyById = new Map(
@@ -458,7 +524,9 @@ export const ToolsAdminModule: React.FC<{
             principal: calcPrincipal,
             dueDate,
             asOfDate: calcAsOf,
-            monthlyRatePct: DEFAULT_INTEREST_RATE_MONTHLY_PCT,
+            ...(interestBasis === "annual_365"
+              ? { annualRatePct: NEWTECH_DEFAULT_ANNUAL_INTEREST_PCT, basis: "annual_365" }
+              : { monthlyRatePct: DEFAULT_INTEREST_RATE_MONTHLY_PCT, basis: "monthly_30" }),
           });
           const recordedInterest = round2(Number(v.details["lastInterestAmount"] ?? 0));
           const recordedOverdue = Number(v.details["lastOverdueDays"] ?? 0);
@@ -562,7 +630,7 @@ export const ToolsAdminModule: React.FC<{
             "Bill Amt",
             "Balance",
             "Overdue Days",
-            "Interest (1.5%/mo)",
+            interestBasis === "annual_365" ? "Interest (24% p.a./365)" : "Interest (1.5%/mo)",
             "Interest Paid",
             "Interest Pending",
             "Interest Status",
@@ -623,6 +691,7 @@ export const ToolsAdminModule: React.FC<{
             "Machine",
             "Initial mtr",
             "Current mtr",
+            "Shortage %",
             "Net Wt (kg)",
             "Status",
           ],
@@ -633,6 +702,7 @@ export const ToolsAdminModule: React.FC<{
             b.machineNumber || "",
             b.initialMeter,
             b.currentMeter,
+            computeBeamShortagePct(b.initialMeter, Math.max(0, b.initialMeter - b.currentMeter)),
             b.netWeight,
             b.status,
           ]),
@@ -719,24 +789,35 @@ export const ToolsAdminModule: React.FC<{
               <option value="purchase">Purchase Register Report</option>
               <option value="sales_outstanding">Sales Outstanding (Receivable)</option>
               <option value="purchase_outstanding">Purchase Outstanding (Payable)</option>
-              <option value="interest">Interest Report (1.5%/mo After Due Days)</option>
+              <option value="ageing">Bill Ageing (0-30 / 31-60 / 61-90 / 90+)</option>
+              <option value="interest">Interest Report (1.5%/mo or 24% p.a.)</option>
               <option value="stock">Stock Valuation Report</option>
               <option value="beam">Beam Utilization Report</option>
               <option value="taka">Taka Production & Stock Report</option>
               <option value="gst">GST Tax Register Report</option>
             </select>
             {reportType === "interest" && (
-              <select
-                value={interestFilter}
-                onChange={(e) => setInterestFilter(e.target.value as typeof interestFilter)}
-                className="h-8 rounded border bg-background px-2 text-xs font-medium"
-              >
-                <option value="all">All Interest</option>
-                <option value="pending">Pending Interest Only</option>
-                <option value="paid">Interest Paid / Received</option>
-                <option value="receivable">Receivable (Sales)</option>
-                <option value="payable">Payable (Purchase)</option>
-              </select>
+              <>
+                <select
+                  value={interestBasis}
+                  onChange={(e) => setInterestBasis(e.target.value as typeof interestBasis)}
+                  className="h-8 rounded border bg-background px-2 text-xs font-medium"
+                >
+                  <option value="monthly_30">1.5% / mo (30-day)</option>
+                  <option value="annual_365">24% p.a. (NEWTECH 365-day)</option>
+                </select>
+                <select
+                  value={interestFilter}
+                  onChange={(e) => setInterestFilter(e.target.value as typeof interestFilter)}
+                  className="h-8 rounded border bg-background px-2 text-xs font-medium"
+                >
+                  <option value="all">All Interest</option>
+                  <option value="pending">Pending Interest Only</option>
+                  <option value="paid">Interest Paid / Received</option>
+                  <option value="receivable">Receivable (Sales)</option>
+                  <option value="payable">Payable (Purchase)</option>
+                </select>
+              </>
             )}
             <Input
               type="date"
@@ -1855,6 +1936,16 @@ export const ToolsAdminModule: React.FC<{
                       }
                     />
                     <span>Auto-deduct Beam mtr when Takas are added</span>
+                  </label>
+                  <label className="flex items-center gap-2 rounded border px-2.5 py-1.5 cursor-pointer hover:bg-muted/40">
+                    <input
+                      type="checkbox"
+                      checked={prefsForm.autoDeductWeftYarnOnTaka}
+                      onChange={(e) =>
+                        setPrefsForm((p) => ({ ...p, autoDeductWeftYarnOnTaka: e.target.checked }))
+                      }
+                    />
+                    <span>Auto-deduct Weft Yarn stock (Store/Inventory) on Taka production</span>
                   </label>
                   <label className="flex items-center gap-2 rounded border px-2.5 py-1.5 cursor-pointer hover:bg-muted/40">
                     <input

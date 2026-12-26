@@ -22,6 +22,7 @@ import { todayISO, useERP } from "@/contexts/ERPContext";
 import {
   computeLineItemAmounts,
   computeVoucherTotals,
+  extractReverseTax,
   filterItemsForVoucherType,
   findPartyByGSTIN,
   formatINR,
@@ -29,6 +30,7 @@ import {
   formatUnitLabel,
   formatWhatsAppPhone,
   isHsn5407,
+  NEWTECH_BOOK_CODES,
   normalizeGSTIN,
   resolvePartyWhatsAppNumber,
   round2,
@@ -173,6 +175,14 @@ export const TradeModule: React.FC<{
   const [salesperson, setSalesperson] = useState("");
   const [remarks, setRemarks] = useState("");
   const [freight, setFreight] = useState(0);
+  const [insurance, setInsurance] = useState(0);
+  const [headerDiscountPct, setHeaderDiscountPct] = useState(0);
+  const [brokeragePct, setBrokeragePct] = useState(0);
+  const [bookCode, setBookCode] = useState("SAL1");
+  const [revTaxOpen, setRevTaxOpen] = useState(false);
+  const [revTaxInclusive, setRevTaxInclusive] = useState(0);
+  const [revTaxRate, setRevTaxRate] = useState(5);
+  const [revTaxAddRate, setRevTaxAddRate] = useState(0);
   const [paidAmount, setPaidAmount] = useState(0);
   const [fromChallanId, setFromChallanId] = useState<string | undefined>(undefined);
   const [fromPoId, setFromPoId] = useState<string | undefined>(undefined);
@@ -324,7 +334,8 @@ export const TradeModule: React.FC<{
     return wsCode !== "" && pCode !== "" && wsCode !== pCode;
   }, [partyStateCode, workspace?.stateCode]);
 
-  const isNonGst = taxMode === "Non-GST";
+  const isNonGst = taxMode === "Non-GST" || bookCode === "SAL1PP";
+  const isMemoBill = /^SAL.*P+$/.test(bookCode.toUpperCase());
 
   const computedLines = useMemo(
     () =>
@@ -338,9 +349,21 @@ export const TradeModule: React.FC<{
     () =>
       computeVoucherTotals(computedLines, {
         freight,
+        insurance,
+        headerDiscountPct,
+        brokeragePct,
         autoRoundOff: appPrefs.autoRoundOff,
+        isNonGstMemo: bookCode === "SAL1PP",
       }),
-    [appPrefs.autoRoundOff, computedLines, freight],
+    [
+      appPrefs.autoRoundOff,
+      bookCode,
+      brokeragePct,
+      computedLines,
+      freight,
+      headerDiscountPct,
+      insurance,
+    ],
   );
 
   const challanTotalTaka = challanEntries.length;
@@ -413,6 +436,18 @@ export const TradeModule: React.FC<{
     setSalesperson("");
     setRemarks("");
     setFreight(0);
+    setInsurance(0);
+    setHeaderDiscountPct(0);
+    setBrokeragePct(0);
+    setBookCode(
+      mode === "purchase"
+        ? "PUR4"
+        : mode === "purchase_return"
+          ? "RETPUR"
+          : mode === "sales_return"
+            ? "RETSAL"
+            : "SAL1",
+    );
     setPaidAmount(0);
     setFromChallanId(undefined);
     setFromPoId(undefined);
@@ -979,6 +1014,21 @@ export const TradeModule: React.FC<{
     setSalesperson(String(v.details["salesperson"] || ""));
     setRemarks(String(v.details["remarks"] || ""));
     setFreight(Number(v.details["freight"] ?? 0));
+    setInsurance(Number(v.details["insurance"] ?? 0));
+    setHeaderDiscountPct(Number(v.details["headerDiscountPct"] ?? 0));
+    setBrokeragePct(Number(v.details["brokeragePct"] ?? 0));
+    setBookCode(
+      String(
+        v.details["bookCode"] ||
+          (v.voucherType === "purchase"
+            ? "PUR4"
+            : v.voucherType === "purchase_return"
+              ? "RETPUR"
+              : v.voucherType === "sales_return"
+                ? "RETSAL"
+                : "SAL1"),
+      ),
+    );
     setPaidAmount(v.paidAmount);
     setFromChallanId(v.details["fromChallanId"] ? String(v.details["fromChallanId"]) : undefined);
     setFromPoId(v.details["fromPoId"] ? String(v.details["fromPoId"]) : undefined);
@@ -1323,6 +1373,14 @@ export const TradeModule: React.FC<{
           sgstTotal: totals.sgstTotal,
           igstTotal: totals.igstTotal,
           freight: totals.freight,
+          insurance: totals.insurance,
+          headerDiscountPct: totals.headerDiscountPct,
+          headerDiscountAmt: totals.headerDiscountAmt,
+          brokeragePct: totals.brokeragePct,
+          brokerageAmt: totals.brokerageAmt,
+          bookCode,
+          salType: bookCode,
+          isMemo: isMemoBill,
           roundOff: totals.roundOff,
           ...(attachedChallan ? { scannedChallan: attachedChallan } : {}),
           ...(activeVType === "credit_note" || activeVType === "debit_note"
@@ -2608,6 +2666,33 @@ export const TradeModule: React.FC<{
                   ))}
                 </datalist>
               </div>
+              <div>
+                <Label className="text-xs">Book Series (Sal_Type)</Label>
+                <select
+                  value={bookCode}
+                  onChange={(e) => {
+                    const nextCode = e.target.value;
+                    setBookCode(nextCode);
+                    if (nextCode === "SAL1PP") setTaxMode("Non-GST");
+                    else if (nextCode === "SAL1" || nextCode === "PUR4") setTaxMode("GST");
+                  }}
+                  className="h-8 w-full rounded border bg-background px-2 text-xs font-mono"
+                >
+                  {NEWTECH_BOOK_CODES.filter((b) => b.voucherType === activeVType).map((b) => (
+                    <option key={b.code} value={b.code}>
+                      {b.label}
+                    </option>
+                  ))}
+                  {NEWTECH_BOOK_CODES.filter((b) => b.voucherType === activeVType).length === 0 && (
+                    <option value={bookCode}>{bookCode}</option>
+                  )}
+                </select>
+                {isMemoBill && (
+                  <p className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5">
+                    Memo bill: excluded from AccLedger &amp; Stock Ledger
+                  </p>
+                )}
+              </div>
             </div>
 
             {activeVType === "purchase" && (
@@ -3228,15 +3313,112 @@ export const TradeModule: React.FC<{
 
               <div className="rounded-md border bg-muted/20 p-3 space-y-2">
                 {!isChallanLockedSales && (
-                  <div className="flex items-center justify-between gap-2">
-                    <Label className="text-[11px]">Freight (Optional)</Label>
-                    <Input
-                      type="number"
-                      step="0.01"
-                      value={freight}
-                      onChange={(e) => setFreight(Number(e.target.value))}
-                      className="h-7 w-32 text-xs font-mono text-right"
-                    />
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <Label className="text-[11px]">Discount %</Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={100}
+                        value={headerDiscountPct}
+                        onChange={(e) => setHeaderDiscountPct(Number(e.target.value))}
+                        className="h-7 w-20 text-xs font-mono text-right"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-1.5">
+                      <Label className="text-[11px]">Brokerage %</Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={100}
+                        value={brokeragePct}
+                        onChange={(e) => setBrokeragePct(Number(e.target.value))}
+                        className="h-7 w-20 text-xs font-mono text-right"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-1.5">
+                      <Label className="text-[11px]">Freight</Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        value={freight}
+                        onChange={(e) => setFreight(Number(e.target.value))}
+                        className="h-7 w-24 text-xs font-mono text-right"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-1.5">
+                      <Label className="text-[11px]">Insurance</Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        value={insurance}
+                        onChange={(e) => setInsurance(Number(e.target.value))}
+                        className="h-7 w-24 text-xs font-mono text-right"
+                      />
+                    </div>
+                  </div>
+                )}
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => setRevTaxOpen((o) => !o)}
+                    className="text-[11px] font-medium text-primary hover:underline"
+                  >
+                    {revTaxOpen ? "Hide Reverse Tax Calc" : "Reverse Tax / Inclusive Calc"}
+                  </button>
+                  {isMemoBill && (
+                    <span className="text-[10px] font-mono font-semibold text-amber-600 dark:text-amber-400">
+                      {bookCode} (Memo)
+                    </span>
+                  )}
+                </div>
+                {revTaxOpen && (
+                  <div className="rounded border bg-background p-2 space-y-1.5 text-[11px]">
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <div>
+                        <Label className="text-[10px]">Inclusive Amt</Label>
+                        <Input
+                          type="number"
+                          step="0.01"
+                          value={revTaxInclusive}
+                          onChange={(e) => setRevTaxInclusive(Number(e.target.value))}
+                          className="h-6 text-[11px] font-mono"
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-[10px]">GST/VAT %</Label>
+                        <Input
+                          type="number"
+                          step="0.1"
+                          value={revTaxRate}
+                          onChange={(e) => setRevTaxRate(Number(e.target.value))}
+                          className="h-6 text-[11px] font-mono"
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-[10px]">AddTax %</Label>
+                        <Input
+                          type="number"
+                          step="0.1"
+                          value={revTaxAddRate}
+                          onChange={(e) => setRevTaxAddRate(Number(e.target.value))}
+                          className="h-6 text-[11px] font-mono"
+                        />
+                      </div>
+                    </div>
+                    {(() => {
+                      const rx = extractReverseTax(revTaxInclusive, revTaxRate, revTaxAddRate);
+                      return (
+                        <div className="flex flex-wrap justify-between gap-2 font-mono text-[10px] text-muted-foreground pt-1 border-t">
+                          <span>Base: {formatINR(rx.baseAmount)}</span>
+                          <span>CGST: {formatINR(rx.cgst)}</span>
+                          <span>SGST: {formatINR(rx.sgst)}</span>
+                          {rx.addTax > 0 && <span>Add: {formatINR(rx.addTax)}</span>}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
                 <div className="space-y-1 border-t pt-2 text-xs">
@@ -3246,7 +3428,10 @@ export const TradeModule: React.FC<{
                   </div>
                   {totals.totalDiscount > 0 && (
                     <div className="flex justify-between text-emerald-600">
-                      <span>Discount</span>
+                      <span>
+                        Discount
+                        {totals.headerDiscountPct > 0 ? ` (${totals.headerDiscountPct}%)` : ""}
+                      </span>
                       <span className="font-mono tabular-nums">
                         - {formatINR(totals.totalDiscount)}
                       </span>
@@ -3268,6 +3453,20 @@ export const TradeModule: React.FC<{
                     <span className="text-muted-foreground">IGST</span>
                     <span className="font-mono tabular-nums">{formatINR(totals.igstTotal)}</span>
                   </div>
+                  {totals.insurance > 0 && (
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Insurance</span>
+                      <span className="font-mono tabular-nums">{formatINR(totals.insurance)}</span>
+                    </div>
+                  )}
+                  {totals.brokerageAmt > 0 && (
+                    <div className="flex justify-between text-muted-foreground text-[11px]">
+                      <span>Brokerage ({totals.brokeragePct}%, info only)</span>
+                      <span className="font-mono tabular-nums">
+                        {formatINR(totals.brokerageAmt)}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Round Off</span>
                     <span className="font-mono tabular-nums">{totals.roundOff.toFixed(2)}</span>

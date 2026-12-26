@@ -5,21 +5,40 @@ import {
   buildItemWiseYarnAndGreySummary,
   buildStockLedgerMovements,
   calculateTakaAverageWet,
+  calculateWeftYarnUsage,
+  CHARGES_MST_DEFINITIONS,
   computeBeamMeterAfterTakaChange,
+  computeBeamProductionStats,
+  computeBeamShortagePct,
+  computeChargesMst,
+  computeKarigarWeavingSalary,
   computeLineItemAmounts,
+  computeMeterPerKgAverage,
   computeOverdueInterest,
+  computeRawToFinishedRates,
+  computeVat201NetPayable,
   computeVoucherTotals,
   DEFAULT_APP_PREFERENCES,
   DEFAULT_INTEREST_RATE_MONTHLY_PCT,
+  extractReverseTax,
   filterItemsForVoucherType,
-  computeBeamProductionStats,
   findActiveBeamForMachine,
   findPartyByGSTIN,
+  formatDrCrBalance,
   formatWhatsAppPhone,
+  getNewtechLedTypeCode,
+  getNewtechLegacySalesMapping,
+  getSelectableWeftYarnItems,
+  getWeftYarnRecipeForItem,
   isHsn5407,
+  isMemoVoucher,
+  mapAccountGroupToNewtechCode,
   mergeAppPreferences,
+  NEWTECH_DEFAULT_ANNUAL_INTEREST_PCT,
+  NEWTECH_GROUP_MST,
   normalizeGSTIN,
   normalizeMachineKey,
+  resolveItemForTaka,
   resolvePartyWhatsAppNumber,
   resolveVoucherDueDate,
   validateGSTIN,
@@ -789,5 +808,344 @@ describe("Textile ERP Math & Double-Entry Accounting Invariants", () => {
       producedMeter: 0,
       producedWeight: 0,
     });
+  });
+});
+
+describe("NEWTECH (INFO19) Architecture & Formula Parity", () => {
+  it("excludes SAL1P and SAL1PP memo bills from AccLedger and StockLedger", () => {
+    const line = computeLineItemAmounts(
+      {
+        srNo: 1,
+        itemId: "i1",
+        itemName: "Grey Cloth",
+        unit: "mtr",
+        meter: 100,
+        rate: 20,
+        gstRate: 5,
+      },
+      false,
+    );
+    for (const code of ["SAL1P", "SAL1PP"]) {
+      const memo: VoucherRecord = {
+        id: `v_${code}`,
+        workspaceId: "ws_1",
+        ownerId: "u_1",
+        voucherType: "sales",
+        voucherNumber: `${code}-001`,
+        voucherDate: "2026-04-01",
+        status: "posted",
+        grandTotal: 2100,
+        paidAmount: 0,
+        balanceAmount: 2100,
+        details: { bookCode: code, taxableValue: 2000, cgstTotal: 50, sgstTotal: 50 },
+      };
+      expect(isMemoVoucher(memo)).toBe(true);
+      expect(
+        buildDoubleEntryPostings({ workspaceId: "ws_1", ownerId: "u_1", voucher: memo }),
+      ).toEqual([]);
+      expect(
+        buildStockLedgerMovements({
+          workspaceId: "ws_1",
+          ownerId: "u_1",
+          voucher: memo,
+          items: [line],
+        }),
+      ).toEqual([]);
+    }
+  });
+
+  it("maps SAL1, SAL1P, SAL1PP, and PUR4 to legacy SalesMst parity with signed Sal_NetAmt", () => {
+    const sal1 = getNewtechLegacySalesMapping({
+      id: "s1",
+      workspaceId: "ws",
+      ownerId: "u",
+      voucherType: "sales",
+      voucherNumber: "S-1",
+      voucherDate: "2026-04-01",
+      status: "posted",
+      grandTotal: 10500,
+      paidAmount: 0,
+      balanceAmount: 10500,
+      details: { bookCode: "SAL1", taxableValue: 10000, cgstTotal: 250, sgstTotal: 250 },
+    });
+    expect(sal1.SAL_NCCDAMT).toBe(250);
+    expect(sal1.SAL_TXAMT).toBe(250);
+    expect(sal1.Sal_DisAmt).toBe(250);
+    expect(sal1.Sal_NetAmt).toBe(10500);
+    expect(sal1.postsToAccLedger).toBe(true);
+
+    const sal1pp = getNewtechLegacySalesMapping({
+      id: "s2",
+      workspaceId: "ws",
+      ownerId: "u",
+      voucherType: "sales",
+      voucherNumber: "S-2",
+      voucherDate: "2026-04-01",
+      status: "posted",
+      grandTotal: 19070,
+      paidAmount: 0,
+      balanceAmount: 19070,
+      details: { bookCode: "SAL1PP", taxableValue: 20287.08, headerDiscountPct: 6 },
+    });
+    expect(sal1pp.Sal_NetAmt).toBe(19070);
+    expect(sal1pp.postsToAccLedger).toBe(false);
+
+    const pur4 = getNewtechLegacySalesMapping({
+      id: "p4",
+      workspaceId: "ws",
+      ownerId: "u",
+      voucherType: "purchase",
+      voucherNumber: "P-4",
+      voucherDate: "2026-04-01",
+      status: "posted",
+      grandTotal: 112000,
+      paidAmount: 0,
+      balanceAmount: 112000,
+      details: { bookCode: "PUR4", taxableValue: 100000, cgstTotal: 6000, sgstTotal: 6000 },
+    });
+    expect(pur4.SAL_TXAMT).toBe(6000);
+    expect(pur4.Sal_DisAmt).toBe(6000);
+    expect(pur4.Sal_NetAmt).toBe(-112000);
+  });
+
+  it("applies header discount (ROUND) and brokerage % without deducting brokerage from grandTotal", () => {
+    const line = computeLineItemAmounts(
+      {
+        srNo: 1,
+        itemId: "i1",
+        itemName: "Cambric",
+        unit: "mtr",
+        meter: 100,
+        rate: 100,
+        gstRate: 5,
+      },
+      false,
+    );
+    const totals = computeVoucherTotals([line], {
+      headerDiscountPct: 5,
+      brokeragePct: 1,
+      insurance: 50,
+      autoRoundOff: true,
+    });
+    expect(totals.headerDiscountAmt).toBe(500);
+    expect(totals.taxableValue).toBe(9500);
+    expect(totals.brokerageAmt).toBe(100);
+    expect(totals.cgstTotal).toBe(237.5);
+    expect(totals.sgstTotal).toBe(237.5);
+    expect(totals.grandTotal).toBe(10025);
+  });
+
+  it("extracts reverse tax for modern GST (5%) and legacy VAT (4%+1% and 12.5%+2.5%)", () => {
+    const vat5 = extractReverseTax(10500, 4, 1);
+    expect(vat5.baseAmount).toBe(10000);
+    expect(vat5.primaryTax).toBe(400);
+    expect(vat5.addTax).toBe(100);
+
+    const vat15 = extractReverseTax(11500, 12.5, 2.5);
+    expect(vat15.baseAmount).toBe(10000);
+    expect(vat15.primaryTax).toBe(1250);
+    expect(vat15.addTax).toBe(250);
+  });
+
+  it("computes ChargesMst 21-row local & import duty formulas including CVD1/CVD2 swap option", () => {
+    expect(CHARGES_MST_DEFINITIONS).toHaveLength(21);
+    const clean = computeChargesMst(
+      10000,
+      { 1: 12, 3: 1, 4: 2, 5: 1, 11: 5, 12: 10, 14: 12, 15: 2, 16: 2, 17: 1 },
+      { 7: 100, 10: 200, 21: 50 },
+      { emulateLegacyCvdSwap: false },
+    );
+    expect(clean.amounts[1]).toBe(1200);
+    expect(clean.amounts[3]).toBe(100);
+    expect(clean.amounts[4]).toBe(26);
+    expect(clean.amounts[5]).toBe(13);
+    expect(clean.amounts[10]).toBe(-200);
+    expect(clean.amounts[12]).toBe(1000);
+    const swapped = computeChargesMst(
+      10000,
+      { 12: 10, 14: 12, 15: 2, 16: 2, 17: 1 },
+      {},
+      { emulateLegacyCvdSwap: true },
+    );
+    expect(swapped.amounts[16]).toBe(clean.amounts[17]);
+    expect(swapped.amounts[17]).toBe(clean.amounts[16]);
+  });
+
+  it("computes 24% p.a. (365-day) interest, Dr/Cr balances, and GroupMst 30-group mapping", () => {
+    const intCalc = computeOverdueInterest({
+      principal: 36500,
+      dueDate: "2026-01-01",
+      asOfDate: "2026-01-11",
+      annualRatePct: NEWTECH_DEFAULT_ANNUAL_INTEREST_PCT,
+      basis: "annual_365",
+    });
+    expect(intCalc.overdueDays).toBe(10);
+    expect(intCalc.perDayInterest).toBe(24);
+    expect(intCalc.interestAmount).toBe(240);
+
+    expect(formatDrCrBalance(100).side).toBe("DB");
+    expect(formatDrCrBalance(-250).side).toBe("CR");
+    expect(NEWTECH_GROUP_MST).toHaveLength(30);
+    expect(mapAccountGroupToNewtechCode("Sundry Debtors")).toBe(27);
+    expect(mapAccountGroupToNewtechCode("Sundry Creditors")).toBe(26);
+    expect(getNewtechLedTypeCode("receipt", "Cash")).toBe("CASRCT");
+    expect(getNewtechLedTypeCode("payment", "Bank")).toBe("BNKPMT");
+  });
+
+  it("computes Beam Shortage %, Meter/Kg Average, Karigar Salary, Raw-to-Finished Rates & VAT-201", () => {
+    expect(computeBeamShortagePct(4000, 3920, 0)).toBe(2);
+    expect(computeMeterPerKgAverage(1000, 100)).toBe(10);
+    expect(computeKarigarWeavingSalary(1200, 2.5)).toBe(3000);
+    expect(computeRawToFinishedRates(100, 10, 5)).toEqual({ saleRate: 90, purchaseRate: 95 });
+    expect(
+      computeVat201NetPayable({
+        grossTurnover: 100000,
+        exemptions: 20000,
+        outputTax: 4000,
+        broughtForwardItc: 500,
+        currentAdmissibleItc: 2000,
+        cstAdjustment: 200,
+        interest: 50,
+        penalty: 10,
+      }),
+    ).toEqual({ netTaxableTurnover: 80000, totalItc: 2500, netPayable: 1360 });
+  });
+});
+
+describe("Item-Wise Weft Yarn Recipe & Store Room Carton Auto-Deduction", () => {
+  const storeCartonYarn: MasterRecord = {
+    id: "str_yarn_80d",
+    workspaceId: "ws1",
+    ownerId: "u1",
+    masterType: "item",
+    subType: "store",
+    code: "STR-001",
+    name: "80/72 Poly Weft Carton",
+    active: true,
+    details: {
+      category: "Yarn / Carton",
+      unit: "Carton",
+      kgPerCarton: 25,
+      rate: 3200,
+    },
+  };
+
+  const stockKgYarn: MasterRecord = {
+    id: "stk_yarn_60s",
+    workspaceId: "ws1",
+    ownerId: "u1",
+    masterType: "item",
+    subType: "Yarn Stock",
+    code: "YRN-001",
+    name: "60s Cotton Weft",
+    active: true,
+    details: {
+      category: "Yarn Stock",
+      unit: "kg",
+      rate: 280,
+    },
+  };
+
+  const fabricWithStoreWeft: MasterRecord = {
+    id: "fab_poly",
+    workspaceId: "ws1",
+    ownerId: "u1",
+    masterType: "item",
+    subType: "Grey Fabric Stock",
+    code: "ITM-001",
+    name: "Roto Grey 44",
+    active: true,
+    details: {
+      category: "Grey Fabric Stock",
+      quality: "Roto 44",
+      unit: "mtr",
+      weftYarnItemId: "str_yarn_80d",
+      weftYarnPerMeter: 80,
+      weftYarnPerMeterUnit: "g",
+      weftWastagePct: 5,
+    },
+  };
+
+  const fabricWithStockWeft: MasterRecord = {
+    id: "fab_cotton",
+    workspaceId: "ws1",
+    ownerId: "u1",
+    masterType: "item",
+    subType: "Grey Fabric Stock",
+    code: "ITM-002",
+    name: "60x60 Cotton Cambric",
+    active: true,
+    details: {
+      category: "Grey Fabric Stock",
+      unit: "mtr",
+      weftYarnItemId: "stk_yarn_60s",
+      weftYarnPerMeter: 0.06,
+      weftYarnPerMeterUnit: "kg",
+      weftWastagePct: 0,
+    },
+  };
+
+  const allMasters = [storeCartonYarn, stockKgYarn, fabricWithStoreWeft, fabricWithStockWeft];
+
+  it("resolves fabric items by itemId, itemName, or quality and separates selectable yarn sources", () => {
+    expect(resolveItemForTaka(allMasters, { details: { itemId: "fab_poly" } })?.id).toBe(
+      "fab_poly",
+    );
+    expect(resolveItemForTaka(allMasters, { quality: "roto 44" })?.id).toBe("fab_poly");
+    expect(resolveItemForTaka(allMasters, { quality: "80/72 Poly Weft Carton" })).toBeUndefined();
+
+    const selectable = getSelectableWeftYarnItems(allMasters);
+    expect(selectable.storeYarns.map((y) => y.id)).toEqual(["str_yarn_80d"]);
+    expect(selectable.stockYarns.map((y) => y.id)).toEqual(["stk_yarn_60s"]);
+  });
+
+  it("converts meter production into kg and Store Room cartons including wastage %", () => {
+    const recipe = getWeftYarnRecipeForItem(fabricWithStoreWeft, allMasters);
+    expect(recipe).not.toBeNull();
+    expect(recipe?.source).toBe("store");
+    expect(recipe?.kgPerMeter).toBeCloseTo(0.08, 6);
+
+    const usage = calculateWeftYarnUsage(1000, recipe);
+    expect(usage).not.toBeNull();
+    expect(usage?.baseKg).toBe(80);
+    expect(usage?.totalKg).toBe(84);
+    expect(usage?.isCartonConverted).toBe(true);
+    expect(usage?.cartonsUsed).toBe(3.36);
+    expect(usage?.deductQty).toBe(3.36);
+    expect(usage?.deductUnit).toBe("Carton");
+    expect(usage?.estimatedValue).toBe(10752);
+
+    // Zero meter should return null (no deduction)
+    expect(calculateWeftYarnUsage(0, recipe)).toBeNull();
+  });
+
+  it("supports direct kg main stock yarn and flags missing kg/carton on carton units", () => {
+    const kgRecipe = getWeftYarnRecipeForItem(fabricWithStockWeft, allMasters);
+    const kgUsage = calculateWeftYarnUsage(250, kgRecipe);
+    expect(kgUsage?.source).toBe("stock");
+    expect(kgUsage?.totalKg).toBe(15);
+    expect(kgUsage?.deductQty).toBe(15);
+    expect(kgUsage?.deductUnit).toBe("kg");
+    expect(kgUsage?.isCartonConverted).toBe(false);
+
+    const cartonNoWeight: MasterRecord = {
+      ...storeCartonYarn,
+      details: { category: "Yarn / Carton", unit: "Carton", kgPerCarton: 0 },
+    };
+    const fallbackRecipe = getWeftYarnRecipeForItem(fabricWithStoreWeft, [
+      cartonNoWeight,
+      fabricWithStoreWeft,
+    ]);
+    const fallbackUsage = calculateWeftYarnUsage(100, fallbackRecipe);
+    expect(fallbackUsage?.needsKgPerCarton).toBe(true);
+    expect(fallbackUsage?.deductUnit).toBe("kg");
+    expect(fallbackUsage?.deductQty).toBe(8.4);
+  });
+
+  it("defaults autoDeductWeftYarnOnTaka to true and respects explicit false preference", () => {
+    expect(mergeAppPreferences({}).autoDeductWeftYarnOnTaka).toBe(true);
+    expect(mergeAppPreferences({ autoDeductWeftYarnOnTaka: false }).autoDeductWeftYarnOnTaka).toBe(
+      false,
+    );
   });
 });

@@ -17,9 +17,12 @@ import { toast } from "sonner";
 
 import { useERP } from "@/contexts/ERPContext";
 import {
+  calculateWeftYarnUsage,
   findPartyByGSTIN,
   formatINR,
   formatNumber,
+  getSelectableWeftYarnItems,
+  getWeftYarnRecipeForItem,
   normalizeGSTIN,
   resolvePartyWhatsAppNumber,
   formatUnitLabel,
@@ -304,6 +307,7 @@ export const MastersModule: React.FC = () => {
     () => masters.filter((m) => m.masterType === "broker" && m.active),
     [masters],
   );
+  const selectableWeftYarns = useMemo(() => getSelectableWeftYarnItems(masters), [masters]);
 
   const openNew = () => {
     const count = masters.filter((m) => m.masterType === selectedType).length + 1;
@@ -866,9 +870,21 @@ export const MastersModule: React.FC = () => {
                         {String(m.details["category"] ?? "Grey Fabric Stock")}
                       </td>
                       <td className="p-2.5">
-                        {[m.details["quality"], m.details["design"], m.details["colour"]]
-                          .filter(Boolean)
-                          .join(" · ") || "—"}
+                        <div>
+                          {[m.details["quality"], m.details["design"], m.details["colour"]]
+                            .filter(Boolean)
+                            .join(" · ") || "—"}
+                        </div>
+                        {(() => {
+                          const r = getWeftYarnRecipeForItem(m, masters);
+                          if (!r) return null;
+                          return (
+                            <div className="text-[10px] font-mono text-indigo-700 dark:text-indigo-300 mt-0.5">
+                              Weft: {r.yarnItemName} · {r.perMeterValue} {r.perMeterUnit}/mtr
+                              {r.wastagePct > 0 ? ` (+${r.wastagePct}%)` : ""}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="p-2.5 font-mono tabular-nums whitespace-nowrap">
                         {String(m.details["hsn"] || "—")} · {Number(m.details["gstRate"] ?? 0)}%
@@ -1283,6 +1299,161 @@ export const MastersModule: React.FC = () => {
                       className="h-8 text-xs font-mono"
                     />
                   </div>
+                  {(() => {
+                    const catLow = String(details["category"] ?? "").toLowerCase();
+                    const isYarnLike =
+                      catLow.includes("yarn") || catLow.includes("cone") || catLow.includes("raw");
+                    if (!isYarnLike) return null;
+                    return (
+                      <div>
+                        <Label className="text-xs">Kg / Carton (for Auto Weft)</Label>
+                        <Input
+                          type="number"
+                          step="0.01"
+                          value={Number(details["kgPerCarton"] ?? 0)}
+                          onChange={(e) => setDet("kgPerCarton", Number(e.target.value))}
+                          placeholder="e.g. 25"
+                          className="h-8 text-xs font-mono"
+                        />
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Item-Wise Weft Yarn Auto-Deduction Configuration */}
+                <div className="rounded-md border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-2.5 space-y-2">
+                  <div className="text-[11px] font-semibold text-indigo-900 dark:text-indigo-200">
+                    Weft Yarn Auto-Deduction Recipe (Production Meter-wise Stock Less)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <div className="sm:col-span-2">
+                      <Label className="text-[11px]">Weft Yarn Item (Store Room / Stock)</Label>
+                      <select
+                        value={String(details["weftYarnItemId"] ?? "")}
+                        onChange={(e) => {
+                          const yId = e.target.value;
+                          const yarnRec = masters.find((m) => m.id === yId);
+                          setDetails((prev) => ({
+                            ...prev,
+                            weftYarnItemId: yId,
+                            weftYarnItemName: yarnRec?.name || "",
+                            weftYarnSource: yarnRec?.subType === "store" ? "store" : "stock",
+                            weftYarnUnit: yarnRec ? String(yarnRec.details?.["unit"] || "kg") : "",
+                            weftKgPerCarton: yarnRec
+                              ? Number(yarnRec.details?.["kgPerCarton"] ?? 0)
+                              : 0,
+                          }));
+                        }}
+                        className="h-8 w-full rounded-md border bg-background px-2 text-xs"
+                      >
+                        <option value="">-- No Auto Weft Yarn --</option>
+                        {selectableWeftYarns.storeYarns.length > 0 && (
+                          <optgroup label="Store Room (Auto-Less from Store)">
+                            {selectableWeftYarns.storeYarns.map((y) => {
+                              const kpc = Number(y.details?.["kgPerCarton"] ?? 0);
+                              return (
+                                <option key={y.id} value={y.id}>
+                                  {y.name} ({String(y.details?.["unit"] || "Carton")}
+                                  {kpc > 0 ? ` · ${kpc} kg/ctn` : ""})
+                                </option>
+                              );
+                            })}
+                          </optgroup>
+                        )}
+                        {selectableWeftYarns.stockYarns.length > 0 && (
+                          <optgroup label="Main Inventory / Purchase Stock">
+                            {selectableWeftYarns.stockYarns.map((y) => {
+                              const kpc = Number(y.details?.["kgPerCarton"] ?? 0);
+                              return (
+                                <option key={y.id} value={y.id}>
+                                  {y.name} ({formatUnitLabel(y.details?.["unit"] || "kg")}
+                                  {kpc > 0 ? ` · ${kpc} kg/ctn` : ""})
+                                </option>
+                              );
+                            })}
+                          </optgroup>
+                        )}
+                      </select>
+                    </div>
+                    <div>
+                      <Label className="text-[11px]">Weft Use / Meter</Label>
+                      <div className="flex gap-1">
+                        <Input
+                          type="number"
+                          step="0.001"
+                          value={String(details["weftYarnPerMeter"] ?? "")}
+                          onChange={(e) => setDet("weftYarnPerMeter", Number(e.target.value) || 0)}
+                          placeholder="e.g. 85"
+                          className="h-8 text-xs font-mono"
+                        />
+                        <select
+                          value={String(details["weftYarnPerMeterUnit"] || "g")}
+                          onChange={(e) => setDet("weftYarnPerMeterUnit", e.target.value)}
+                          className="h-8 w-20 rounded-md border bg-background px-1 text-[11px]"
+                        >
+                          <option value="g">g/mtr</option>
+                          <option value="kg">kg/mtr</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <Label className="text-[11px]">Wastage %</Label>
+                      <Input
+                        type="number"
+                        step="0.1"
+                        value={Number(details["weftWastagePct"] ?? 0)}
+                        onChange={(e) => setDet("weftWastagePct", Number(e.target.value) || 0)}
+                        placeholder="0"
+                        className="h-8 text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+                  {(() => {
+                    const previewRecipe = getWeftYarnRecipeForItem(
+                      {
+                        id: editing?.id || "tmp",
+                        workspaceId: "",
+                        ownerId: "",
+                        masterType: "item",
+                        code,
+                        name,
+                        active,
+                        details,
+                      },
+                      masters,
+                    );
+                    const previewUsage = calculateWeftYarnUsage(1000, previewRecipe);
+                    if (!previewUsage) return null;
+                    return (
+                      <div className="text-[11px] font-mono text-indigo-800 dark:text-indigo-200 bg-background/80 rounded border px-2 py-1">
+                        Preview (1,000 mtr):{" "}
+                        <strong>{formatNumber(previewUsage.totalKg, 3)} kg</strong>
+                        {previewUsage.isCartonConverted ? (
+                          <>
+                            {" "}
+                            ÷ {previewUsage.kgPerCarton} kg/ctn ={" "}
+                            <strong>
+                              {formatNumber(previewUsage.cartonsUsed, 3)} {previewUsage.deductUnit}
+                            </strong>{" "}
+                            auto-less from{" "}
+                            {previewUsage.source === "store" ? "Store Room" : "Stock Ledger"}
+                          </>
+                        ) : previewUsage.needsKgPerCarton ? (
+                          <span className="text-amber-700 dark:text-amber-400">
+                            {" "}
+                            (Set &ldquo;Kg / Carton&rdquo; on {previewUsage.yarnItemName} to convert
+                            into cartons)
+                          </span>
+                        ) : (
+                          <>
+                            {" "}
+                            auto-less from{" "}
+                            {previewUsage.source === "store" ? "Store Room" : "Stock Ledger"}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <details className="rounded-md border bg-muted/20 p-2.5">

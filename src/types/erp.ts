@@ -137,6 +137,7 @@ export interface AppPreferences {
   requireChallanForSales: boolean;
   autoBeamFromPurchase: boolean;
   autoDeductBeamOnTaka: boolean;
+  autoDeductWeftYarnOnTaka: boolean;
   autoMarkTakaDeliveredOnChallan: boolean;
   autoRoundOff: boolean;
   enabledModules: {

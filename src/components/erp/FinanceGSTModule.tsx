@@ -14,10 +14,18 @@ import { toast } from "sonner";
 
 import { todayISO, useERP } from "@/contexts/ERPContext";
 import {
+  CHARGES_MST_DEFINITIONS,
+  computeChargesMst,
   computeOverdueInterest,
+  computeVat201NetPayable,
   DEFAULT_INTEREST_RATE_MONTHLY_PCT,
+  formatDrCrBalance,
   formatINR,
   formatNumber,
+  getNewtechLedTypeCode,
+  getNewtechLegacySalesMapping,
+  mapAccountGroupToNewtechCode,
+  NEWTECH_GROUP_MST,
   resolvePartyWhatsAppNumber,
   resolveVoucherDueDate,
   round2,
@@ -107,9 +115,35 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
 
   // GST sub-tab state
   const [gstTab, setGstTab] = useState<
-    "overview" | "gstr1" | "gstr2_reco" | "gstr3b" | "hsn" | "registers"
+    "overview" | "gstr1" | "gstr2_reco" | "gstr3b" | "hsn" | "registers" | "charges_engine"
   >("overview");
   const [gstMonth, setGstMonth] = useState(todayISO().slice(0, 7));
+  const [dutyGross, setDutyGross] = useState(100000);
+  const [dutyRates, setDutyRates] = useState<Record<number, number>>({
+    1: 12,
+    3: 1,
+    4: 2,
+    5: 1,
+    6: 2,
+    11: 5,
+    12: 10,
+    13: 0,
+    14: 12,
+    15: 2,
+    16: 2,
+    17: 1,
+    18: 2,
+    19: 1,
+    20: 4,
+  });
+  const [dutyFlats, setDutyFlats] = useState<Record<number, number>>({
+    7: 0,
+    8: 0,
+    9: 0,
+    10: 0,
+    21: 0,
+  });
+  const [emulateCvdSwap, setEmulateCvdSwap] = useState(false);
 
   useEffect(() => {
     if (mode === "receipt" || mode === "payment") {
@@ -1405,48 +1439,103 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
         )}
 
         {(acctTab === "trial_balance" || acctTab === "coa") && (
-          <div className="rounded-lg border bg-card overflow-x-auto">
-            <div className="flex items-center justify-between border-b p-3 text-xs">
-              <span className="font-semibold">
-                {acctTab === "trial_balance" ? "Trial Balance" : "Chart of Accounts"}
-              </span>
-              <span className="font-mono">
-                Debit: {formatINR(accountingSummary.totalDebit)} · Credit:{" "}
-                {formatINR(accountingSummary.totalCredit)}{" "}
-                {Math.abs(accountingSummary.totalDebit - accountingSummary.totalCredit) < 0.05
-                  ? "(Balanced)"
-                  : "(Mismatch)"}
-              </span>
+          <div className="space-y-4">
+            <div className="rounded-lg border bg-card overflow-x-auto">
+              <div className="flex items-center justify-between border-b p-3 text-xs">
+                <span className="font-semibold">
+                  {acctTab === "trial_balance"
+                    ? "Trial Balance"
+                    : "Active Accounts (Chart of Accounts)"}
+                </span>
+                <span className="font-mono">
+                  Debit: {formatINR(accountingSummary.totalDebit)} · Credit:{" "}
+                  {formatINR(accountingSummary.totalCredit)}{" "}
+                  {Math.abs(accountingSummary.totalDebit - accountingSummary.totalCredit) < 0.05
+                    ? "(Balanced · SUM=0)"
+                    : "(Mismatch)"}
+                </span>
+              </div>
+              <table className="w-full text-xs">
+                <thead className="bg-muted/40 border-b text-muted-foreground">
+                  <tr>
+                    <th className="p-2.5 text-left">Code</th>
+                    <th className="p-2.5 text-left">Account Name</th>
+                    <th className="p-2.5 text-left">Group (Gr_Code)</th>
+                    <th className="p-2.5 text-right">Debit</th>
+                    <th className="p-2.5 text-right">Credit</th>
+                    <th className="p-2.5 text-right">Net Balance</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {accountingSummary.accounts.map((a) => {
+                    const bal = formatDrCrBalance(round2(a.debit - a.credit));
+                    const grCode = mapAccountGroupToNewtechCode(a.group);
+                    return (
+                      <tr key={a.code}>
+                        <td className="p-2.5 font-mono">{a.code}</td>
+                        <td className="p-2.5 font-medium">{a.name}</td>
+                        <td className="p-2.5 text-muted-foreground">
+                          {a.group} <span className="font-mono text-[10px]">(#{grCode})</span>
+                        </td>
+                        <td className="p-2.5 text-right font-mono">{formatINR(a.debit)}</td>
+                        <td className="p-2.5 text-right font-mono">{formatINR(a.credit)}</td>
+                        <td className="p-2.5 text-right font-mono font-semibold">
+                          {bal.formatted}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-            <table className="w-full text-xs">
-              <thead className="bg-muted/40 border-b text-muted-foreground">
-                <tr>
-                  <th className="p-2.5 text-left">Code</th>
-                  <th className="p-2.5 text-left">Account Name</th>
-                  <th className="p-2.5 text-left">Group</th>
-                  <th className="p-2.5 text-right">Debit</th>
-                  <th className="p-2.5 text-right">Credit</th>
-                  <th className="p-2.5 text-right">Net Balance</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {accountingSummary.accounts.map((a) => {
-                  const net = round2(a.debit - a.credit);
-                  return (
-                    <tr key={a.code}>
-                      <td className="p-2.5 font-mono">{a.code}</td>
-                      <td className="p-2.5 font-medium">{a.name}</td>
-                      <td className="p-2.5 text-muted-foreground">{a.group}</td>
-                      <td className="p-2.5 text-right font-mono">{formatINR(a.debit)}</td>
-                      <td className="p-2.5 text-right font-mono">{formatINR(a.credit)}</td>
-                      <td className="p-2.5 text-right font-mono font-semibold">
-                        {formatINR(Math.abs(net))} {net >= 0 ? "Dr" : "Cr"}
-                      </td>
+
+            {acctTab === "coa" && (
+              <div className="rounded-lg border bg-card overflow-x-auto">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3 text-xs">
+                  <span className="font-semibold">
+                    NEWTECH Standard 30-Group Hierarchy (GroupMst)
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    Signed balance convention: Debit (DB) &gt; 0 · Credit (CR) &lt; 0
+                  </span>
+                </div>
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/40 border-b text-muted-foreground">
+                    <tr>
+                      <th className="p-2 text-left">Gr_Code</th>
+                      <th className="p-2 text-left">Account Group</th>
+                      <th className="p-2 text-center">Default</th>
+                      <th className="p-2 text-center">Primary</th>
+                      <th className="p-2 text-right">Parent</th>
+                      <th className="p-2 text-left">GR_GPNP</th>
+                      <th className="p-2 text-right">Live Balance</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  </thead>
+                  <tbody className="divide-y">
+                    {NEWTECH_GROUP_MST.map((g) => {
+                      const matched = accountingSummary.accounts.filter(
+                        (a) => mapAccountGroupToNewtechCode(a.group) === g.grCode,
+                      );
+                      const net = round2(matched.reduce((s, a) => s + (a.debit - a.credit), 0));
+                      const bal = formatDrCrBalance(net);
+                      return (
+                        <tr key={g.grCode} className={net !== 0 ? "bg-primary/5" : ""}>
+                          <td className="p-2 font-mono">{g.grCode}</td>
+                          <td className="p-2 font-medium">{g.name}</td>
+                          <td className="p-2 text-center font-mono">{g.defType}</td>
+                          <td className="p-2 text-center font-mono">{g.primary}</td>
+                          <td className="p-2 text-right font-mono">{g.parentCode || "—"}</td>
+                          <td className="p-2 text-muted-foreground text-[11px]">{g.gpnp || "—"}</td>
+                          <td className="p-2 text-right font-mono font-semibold">
+                            {net !== 0 ? bal.formatted : "—"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 
@@ -1536,48 +1625,88 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
               </div>
             </div>
             <div className="rounded-lg border bg-card overflow-x-auto">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b p-2.5 text-[11px]">
+                <span className="font-semibold">
+                  {acctTab === "daybook"
+                    ? "Day Book (AccLedger Double-Entry)"
+                    : acctTab === "bank_reco"
+                      ? "Bank Reconciliation"
+                      : "Cash & Bank Book"}
+                </span>
+                {(() => {
+                  const list =
+                    acctTab === "daybook" ? filteredEntries : accountingSummary.cashEntries;
+                  const sumDr = round2(list.reduce((s, e) => s + e.debit, 0));
+                  const sumCr = round2(list.reduce((s, e) => s + e.credit, 0));
+                  const diff = round2(sumDr - sumCr);
+                  return (
+                    <span className="font-mono">
+                      Dr: {formatINR(sumDr)} · Cr: {formatINR(sumCr)} · Fera:{" "}
+                      {formatDrCrBalance(diff).formatted}
+                    </span>
+                  );
+                })()}
+              </div>
               <table className="w-full text-xs">
                 <thead className="bg-muted/40 border-b text-muted-foreground">
                   <tr>
                     <th className="p-2.5 text-left">Date</th>
+                    <th className="p-2.5 text-left">Type</th>
                     <th className="p-2.5 text-left">Voucher</th>
                     <th className="p-2.5 text-left">Account</th>
                     <th className="p-2.5 text-left">Narration</th>
                     <th className="p-2.5 text-right">Debit</th>
                     <th className="p-2.5 text-right">Credit</th>
+                    <th className="p-2.5 text-right">Run Bal (DB/CR)</th>
                     {acctTab === "bank_reco" && <th className="p-2.5 text-center">Reconciled</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y">
-                  {(acctTab === "daybook" ? filteredEntries : accountingSummary.cashEntries).map(
-                    (le) => (
-                      <tr key={le.id}>
-                        <td className="p-2.5 font-mono">{le.entryDate}</td>
-                        <td className="p-2.5 font-mono">{le.voucherNumber}</td>
-                        <td className="p-2.5 font-medium">{le.accountName}</td>
-                        <td className="p-2.5 text-muted-foreground">{le.narration}</td>
-                        <td className="p-2.5 text-right font-mono">
-                          {le.debit > 0 ? formatINR(le.debit) : "—"}
-                        </td>
-                        <td className="p-2.5 text-right font-mono">
-                          {le.credit > 0 ? formatINR(le.credit) : "—"}
-                        </td>
-                        {acctTab === "bank_reco" && (
-                          <td className="p-2.5 text-center">
-                            <input
-                              type="checkbox"
-                              checked={le.reconciled}
-                              onChange={() =>
-                                void toggleLedgerReconciled(le).catch((err) =>
-                                  toast.error(err instanceof Error ? err.message : "Update failed"),
-                                )
-                              }
-                            />
+                  {(() => {
+                    const list =
+                      acctTab === "daybook" ? filteredEntries : accountingSummary.cashEntries;
+                    let running = 0;
+                    return list.map((le) => {
+                      running = round2(running + le.debit - le.credit);
+                      const bal = formatDrCrBalance(running);
+                      const ledType = getNewtechLedTypeCode(le.voucherType);
+                      return (
+                        <tr key={le.id}>
+                          <td className="p-2.5 font-mono">{le.entryDate}</td>
+                          <td className="p-2.5 font-mono text-[10px] font-semibold text-primary">
+                            {ledType}
                           </td>
-                        )}
-                      </tr>
-                    ),
-                  )}
+                          <td className="p-2.5 font-mono">{le.voucherNumber}</td>
+                          <td className="p-2.5 font-medium">{le.accountName}</td>
+                          <td className="p-2.5 text-muted-foreground">{le.narration}</td>
+                          <td className="p-2.5 text-right font-mono">
+                            {le.debit > 0 ? formatINR(le.debit) : "—"}
+                          </td>
+                          <td className="p-2.5 text-right font-mono">
+                            {le.credit > 0 ? formatINR(le.credit) : "—"}
+                          </td>
+                          <td className="p-2.5 text-right font-mono font-semibold">
+                            {bal.formatted}
+                          </td>
+                          {acctTab === "bank_reco" && (
+                            <td className="p-2.5 text-center">
+                              <input
+                                type="checkbox"
+                                checked={le.reconciled}
+                                onChange={() =>
+                                  void toggleLedgerReconciled(le).catch((err) =>
+                                    toast.error(
+                                      err instanceof Error ? err.message : "Update failed",
+                                    ),
+                                  )
+                                }
+                              />
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    });
+                  })()}
                 </tbody>
               </table>
             </div>
@@ -1687,6 +1816,7 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
               ["gstr3b", "GSTR-3B Summary"],
               ["hsn", "HSN Summary"],
               ["registers", "ITC / Notes / Export"],
+              ["charges_engine", "NEWTECH Duty & Legacy Map"],
             ] as const
           ).map(([id, label]) => (
             <Button
@@ -2100,6 +2230,185 @@ export const FinanceGSTModule: React.FC<{ mode: FinanceMode }> = ({ mode }) => {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {gstTab === "charges_engine" && (
+        <div className="space-y-4 text-xs">
+          {/* VAT Return 201 Computation */}
+          {(() => {
+            const vat201 = computeVat201NetPayable({
+              grossTurnover: gstData.outTax.taxable,
+              exemptions: 0,
+              outputTax: gstData.outTax.cgst + gstData.outTax.sgst + gstData.outTax.igst,
+              broughtForwardItc: 0,
+              currentAdmissibleItc: gstData.inItc.cgst + gstData.inItc.sgst + gstData.inItc.igst,
+            });
+            return (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="rounded-lg border bg-card p-3">
+                  <div className="text-muted-foreground">Form-201 Net Taxable Turnover (05)</div>
+                  <div className="text-base font-semibold font-mono mt-1">
+                    {formatINR(vat201.netTaxableTurnover)}
+                  </div>
+                </div>
+                <div className="rounded-lg border bg-card p-3">
+                  <div className="text-muted-foreground">Total Input Tax Credit (13)</div>
+                  <div className="text-base font-semibold font-mono mt-1">
+                    {formatINR(vat201.totalItc)}
+                  </div>
+                </div>
+                <div className="rounded-lg border bg-card p-3">
+                  <div className="text-muted-foreground">Net Tax Payable (Output − ITC)</div>
+                  <div className="text-base font-semibold font-mono mt-1">
+                    {formatINR(vat201.netPayable)}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Legacy SalesMst Mapping Preview */}
+          <div className="rounded-lg border bg-card overflow-x-auto">
+            <div className="border-b p-3 font-semibold">
+              NEWTECH Legacy SalesMst Column Mapping (SAL1 / SAL1P / SAL1PP / PUR4)
+            </div>
+            <table className="w-full text-xs">
+              <thead className="bg-muted/40 border-b text-muted-foreground">
+                <tr>
+                  <th className="p-2 text-left">Voucher</th>
+                  <th className="p-2 text-left">SAL_TYPE</th>
+                  <th className="p-2 text-right">Sal_Amt</th>
+                  <th className="p-2 text-right">SAL_NCCDAMT</th>
+                  <th className="p-2 text-right">SAL_TXAMT</th>
+                  <th className="p-2 text-right">Sal_DisAmt</th>
+                  <th className="p-2 text-right">Sal_NetAmt (Signed)</th>
+                  <th className="p-2 text-center">AccLedger / Stock</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y font-mono">
+                {[...gstData.sales, ...gstData.purchases].slice(0, 25).map((v) => {
+                  const m = getNewtechLegacySalesMapping(v);
+                  return (
+                    <tr key={v.id}>
+                      <td className="p-2">{v.voucherNumber}</td>
+                      <td className="p-2 font-semibold">{m.SAL_TYPE}</td>
+                      <td className="p-2 text-right">{formatINR(m.Sal_Amt)}</td>
+                      <td className="p-2 text-right">{formatINR(m.SAL_NCCDAMT)}</td>
+                      <td className="p-2 text-right">{formatINR(m.SAL_TXAMT)}</td>
+                      <td className="p-2 text-right">{formatINR(m.Sal_DisAmt)}</td>
+                      <td className="p-2 text-right font-semibold">{formatINR(m.Sal_NetAmt)}</td>
+                      <td className="p-2 text-center font-sans text-[10px]">
+                        {m.postsToAccLedger ? "Posted" : "Memo (Excluded)"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* 21-Row ChargesMst Engine */}
+          {(() => {
+            const calc = computeChargesMst(dutyGross, dutyRates, dutyFlats, {
+              emulateLegacyCvdSwap: emulateCvdSwap,
+            });
+            return (
+              <div className="rounded-lg border bg-card overflow-x-auto">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
+                  <div>
+                    <div className="font-semibold">
+                      ChargesMst 21-Row Local Excise/VAT &amp; Import Duty Engine
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Exact formulas from NEWTECH ChargesMst table (rows 1–21). Net Total:{" "}
+                      <span className="font-mono font-semibold text-foreground">
+                        {formatINR(calc.netTotal)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex items-center gap-1.5">
+                      <Label className="text-[11px]">Gross (G)</Label>
+                      <Input
+                        type="number"
+                        value={dutyGross}
+                        onChange={(e) => setDutyGross(Number(e.target.value))}
+                        className="h-7 w-28 text-xs font-mono text-right"
+                      />
+                    </div>
+                    <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={emulateCvdSwap}
+                        onChange={(e) => setEmulateCvdSwap(e.target.checked)}
+                      />
+                      Legacy CVD1/CVD2 P17↔P16 swap
+                    </label>
+                  </div>
+                </div>
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/40 border-b text-muted-foreground">
+                    <tr>
+                      <th className="p-2 text-right">ID</th>
+                      <th className="p-2 text-left">Charge Name</th>
+                      <th className="p-2 text-left">Scope</th>
+                      <th className="p-2 text-center">Sign</th>
+                      <th className="p-2 text-left">Formula</th>
+                      <th className="p-2 text-right">Rate % / Flat</th>
+                      <th className="p-2 text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {CHARGES_MST_DEFINITIONS.map((def) => {
+                      const isFlat = [2, 7, 8, 9, 10, 21].includes(def.id);
+                      return (
+                        <tr key={def.id}>
+                          <td className="p-1.5 text-right font-mono">{def.id}</td>
+                          <td className="p-1.5 font-medium">
+                            {def.name}
+                            {def.note && (
+                              <span className="ml-1.5 text-[10px] text-amber-600 dark:text-amber-400">
+                                ({def.note})
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-1.5 text-muted-foreground">{def.scope}</td>
+                          <td className="p-1.5 text-center font-mono">{def.sign}</td>
+                          <td className="p-1.5 font-mono text-[10px] text-muted-foreground">
+                            {def.formula}
+                          </td>
+                          <td className="p-1.5 text-right">
+                            <Input
+                              type="number"
+                              step="0.1"
+                              value={isFlat ? (dutyFlats[def.id] ?? 0) : (dutyRates[def.id] ?? 0)}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                if (isFlat) setDutyFlats((p) => ({ ...p, [def.id]: val }));
+                                else setDutyRates((p) => ({ ...p, [def.id]: val }));
+                              }}
+                              className="h-6 w-20 ml-auto text-[11px] font-mono text-right"
+                            />
+                          </td>
+                          <td className="p-1.5 text-right font-mono font-semibold">
+                            {formatINR(calc.amounts[def.id] ?? 0)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    <tr className="bg-muted/30 font-semibold">
+                      <td colSpan={6} className="p-2 text-right">
+                        Net Total (G + Local {formatINR(calc.localTotal)} + Import{" "}
+                        {formatINR(calc.importTotal)} + P&amp;F {formatINR(calc.amounts[21] ?? 0)})
+                      </td>
+                      <td className="p-2 text-right font-mono">{formatINR(calc.netTotal)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>

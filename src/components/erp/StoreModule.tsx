@@ -12,7 +12,16 @@ import {
 import { toast } from "sonner";
 
 import { todayISO, useERP } from "@/contexts/ERPContext";
-import { formatINR, formatNumber, round2 } from "@/lib/erp-math";
+import {
+  calculateWeftYarnUsage,
+  formatINR,
+  formatNumber,
+  getSelectableWeftYarnItems,
+  getWeftYarnRecipeForItem,
+  isWeftCartonUnit,
+  round2,
+  round3,
+} from "@/lib/erp-math";
 import { downloadCSV } from "@/lib/export-utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,10 +29,11 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { MasterRecord, OperationRecord } from "@/types/erp";
 
-type StoreTab = "items" | "inward" | "issue" | "return";
+type StoreTab = "items" | "inward" | "issue" | "return" | "weft";
 type StoreTxType = "inward" | "issue" | "return";
 
 const STORE_CATEGORIES = [
+  "Yarn / Carton",
   "Spare Parts",
   "Consumables",
   "Packing Material",
@@ -35,17 +45,25 @@ const STORE_CATEGORIES = [
 ] as const;
 
 const STORE_UNITS = [
-  "Piece",
+  "Carton",
   "kg",
-  "Litre",
   "Box",
+  "Bag",
+  "Piece",
+  "Litre",
   "Packet",
   "Roll",
   "Set",
   "Pair",
   "mtr",
-  "Bag",
 ] as const;
+
+function fmtQty(val: number): string {
+  const n = Number.isFinite(val) ? val : 0;
+  if (Math.abs(n - Math.round(n)) < 0.0005) return formatNumber(n, 0);
+  if (Math.abs(round2(n) - round3(n)) < 0.0005) return formatNumber(n, 2);
+  return formatNumber(n, 3);
+}
 
 interface StoreItemSummary {
   record: MasterRecord;
@@ -58,6 +76,7 @@ interface StoreItemSummary {
   issued: number;
   returned: number;
   balance: number;
+  kgPerCarton: number;
   minStock: number;
   rate: number;
   value: number;
@@ -67,6 +86,11 @@ interface StoreItemSummary {
 interface StoreTxView {
   op: OperationRecord;
   txType: StoreTxType;
+  autoWeft: boolean;
+  takaNumber: string;
+  meter: number;
+  weftKgUsed: number;
+  fabricItemName: string;
   itemId: string;
   itemCode: string;
   itemName: string;
@@ -107,6 +131,20 @@ export const StoreModule: React.FC = () => {
   const [itemOpening, setItemOpening] = useState("0");
   const [itemMin, setItemMin] = useState("0");
   const [itemRate, setItemRate] = useState("0");
+  const [itemKgPerCarton, setItemKgPerCarton] = useState("0");
+
+  // Inline weft recipe drafts (by fabric itemId)
+  const [weftDrafts, setWeftDrafts] = useState<
+    Record<
+      string,
+      {
+        yarnItemId: string;
+        perMeter: string;
+        perMeterUnit: "g" | "kg";
+        wastagePct: string;
+      }
+    >
+  >({});
 
   // Tx modal state
   const [txModal, setTxModal] = useState(false);
@@ -124,6 +162,20 @@ export const StoreModule: React.FC = () => {
     () => masters.filter((m) => m.masterType === "item" && m.subType === "store"),
     [masters],
   );
+
+  const fabricItems = useMemo(
+    () =>
+      masters
+        .filter((m) => m.masterType === "item" && m.subType !== "store" && m.active !== false)
+        .filter((m) => {
+          const cat = String(m.details?.["category"] || "").toLowerCase();
+          return !cat.includes("yarn") && !cat.includes("cone") && !cat.includes("packing");
+        })
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [masters],
+  );
+
+  const selectableWeftYarns = useMemo(() => getSelectableWeftYarnItems(masters), [masters]);
 
   const partyNames = useMemo(
     () => masters.filter((m) => m.masterType === "party" && m.active).map((p) => p.name),
@@ -157,6 +209,11 @@ export const StoreModule: React.FC = () => {
         return {
           op,
           txType: resolvedType,
+          autoWeft: Boolean(d["autoWeft"]),
+          takaNumber: String(d["takaNumber"] || ""),
+          meter: Number(d["meter"] ?? 0),
+          weftKgUsed: Number(d["weftKgUsed"] ?? 0),
+          fabricItemName: String(d["fabricItemName"] || ""),
           itemId: String(d["itemId"] || ""),
           itemCode: String(d["itemCode"] || ""),
           itemName: String(d["itemName"] || ""),
@@ -176,9 +233,9 @@ export const StoreModule: React.FC = () => {
     const agg = new Map<string, { inward: number; issued: number; returned: number }>();
     for (const tx of storeTxs) {
       const curr = agg.get(tx.itemId) ?? { inward: 0, issued: 0, returned: 0 };
-      if (tx.txType === "inward") curr.inward = round2(curr.inward + tx.qty);
-      else if (tx.txType === "issue") curr.issued = round2(curr.issued + tx.qty);
-      else curr.returned = round2(curr.returned + tx.qty);
+      if (tx.txType === "inward") curr.inward = round3(curr.inward + tx.qty);
+      else if (tx.txType === "issue") curr.issued = round3(curr.issued + tx.qty);
+      else curr.returned = round3(curr.returned + tx.qty);
       agg.set(tx.itemId, curr);
     }
 
@@ -187,8 +244,9 @@ export const StoreModule: React.FC = () => {
       const opening = Number(d["openingStock"] ?? 0);
       const minStock = Number(d["minStock"] ?? 0);
       const rate = Number(d["rate"] ?? 0);
+      const kgPerCarton = Number(d["kgPerCarton"] ?? 0);
       const mov = agg.get(record.id) ?? { inward: 0, issued: 0, returned: 0 };
-      const balance = round2(opening + mov.inward + mov.returned - mov.issued);
+      const balance = round3(opening + mov.inward + mov.returned - mov.issued);
       const status: StoreItemSummary["status"] =
         balance <= 0 ? "out" : minStock > 0 && balance < minStock ? "low" : "ok";
       return {
@@ -202,6 +260,7 @@ export const StoreModule: React.FC = () => {
         issued: mov.issued,
         returned: mov.returned,
         balance,
+        kgPerCarton,
         minStock,
         rate,
         value: round2(Math.max(0, balance) * rate),
@@ -209,6 +268,39 @@ export const StoreModule: React.FC = () => {
       };
     });
   }, [storeItemRecords, storeTxs]);
+
+  const autoWeftSummary = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        itemId: string;
+        itemName: string;
+        unit: string;
+        txCount: number;
+        totalMeter: number;
+        totalKg: number;
+        totalDeductQty: number;
+      }
+    >();
+    for (const tx of storeTxs) {
+      if (!tx.autoWeft || tx.txType !== "issue") continue;
+      const prev = map.get(tx.itemId) ?? {
+        itemId: tx.itemId,
+        itemName: tx.itemName,
+        unit: tx.unit,
+        txCount: 0,
+        totalMeter: 0,
+        totalKg: 0,
+        totalDeductQty: 0,
+      };
+      prev.txCount += 1;
+      prev.totalMeter = round2(prev.totalMeter + tx.meter);
+      prev.totalKg = round3(prev.totalKg + tx.weftKgUsed);
+      prev.totalDeductQty = round3(prev.totalDeductQty + tx.qty);
+      map.set(tx.itemId, prev);
+    }
+    return [...map.values()].sort((a, b) => b.totalKg - a.totalKg);
+  }, [storeTxs]);
 
   const kpis = useMemo(() => {
     const totalItems = itemSummaries.length;
@@ -263,6 +355,7 @@ export const StoreModule: React.FC = () => {
     setItemOpening("0");
     setItemMin("0");
     setItemRate("0");
+    setItemKgPerCarton("25");
     setItemModal(true);
   };
 
@@ -277,6 +370,7 @@ export const StoreModule: React.FC = () => {
     setItemOpening(String(it.opening));
     setItemMin(String(it.minStock));
     setItemRate(String(it.rate));
+    setItemKgPerCarton(String(it.kgPerCarton || 0));
     setItemModal(true);
   };
 
@@ -287,6 +381,9 @@ export const StoreModule: React.FC = () => {
       return;
     }
     try {
+      const existing = editingItemId
+        ? storeItemRecords.find((r) => r.id === editingItemId)
+        : undefined;
       await saveMaster({
         ...(editingItemId ? { id: editingItemId } : {}),
         masterType: "item",
@@ -295,6 +392,7 @@ export const StoreModule: React.FC = () => {
         name: itemName.trim(),
         active: true,
         details: {
+          ...(existing?.details ?? {}),
           category: itemCat,
           unit: itemUnit,
           rack: itemRack.trim(),
@@ -302,12 +400,48 @@ export const StoreModule: React.FC = () => {
           openingStock: Number(itemOpening) || 0,
           minStock: Number(itemMin) || 0,
           rate: Number(itemRate) || 0,
+          kgPerCarton: Math.max(0, Number(itemKgPerCarton) || 0),
         },
       });
       toast.success(editingItemId ? "Store item updated" : "Store item added");
       setItemModal(false);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to save store item");
+    }
+  };
+
+  const handleSaveWeftRecipe = async (fabric: MasterRecord) => {
+    const existing = fabric.details ?? {};
+    const draft = weftDrafts[fabric.id] ?? {
+      yarnItemId: String(existing["weftYarnItemId"] ?? ""),
+      perMeter: String(existing["weftYarnPerMeter"] ?? ""),
+      perMeterUnit: (existing["weftYarnPerMeterUnit"] === "kg" ? "kg" : "g") as "g" | "kg",
+      wastagePct: String(existing["weftWastagePct"] ?? "0"),
+    };
+    const yarnRec = masters.find((m) => m.id === draft.yarnItemId);
+    try {
+      await saveMaster({
+        id: fabric.id,
+        masterType: "item",
+        ...(fabric.subType ? { subType: fabric.subType } : {}),
+        code: fabric.code,
+        name: fabric.name,
+        active: fabric.active,
+        details: {
+          ...existing,
+          weftYarnItemId: draft.yarnItemId,
+          weftYarnItemName: yarnRec?.name || "",
+          weftYarnSource: yarnRec?.subType === "store" ? "store" : "stock",
+          weftYarnUnit: yarnRec ? String(yarnRec.details?.["unit"] || "kg") : "",
+          weftKgPerCarton: yarnRec ? Number(yarnRec.details?.["kgPerCarton"] ?? 0) : 0,
+          weftYarnPerMeter: draft.yarnItemId ? Number(draft.perMeter) || 0 : 0,
+          weftYarnPerMeterUnit: draft.perMeterUnit,
+          weftWastagePct: Number(draft.wastagePct) || 0,
+        },
+      });
+      toast.success(`Weft recipe saved for ${fabric.name}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save weft recipe");
     }
   };
 
@@ -471,13 +605,14 @@ export const StoreModule: React.FC = () => {
     <div className="space-y-1">
       {/* Top Action Bar */}
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-1 rounded border bg-card p-1 no-print">
-        <div className="grid grid-cols-4 sm:flex sm:flex-wrap items-center gap-1 w-full sm:w-auto">
+        <div className="grid grid-cols-5 sm:flex sm:flex-wrap items-center gap-1 w-full sm:w-auto">
           {(
             [
               ["items", `Items (${itemSummaries.length})`],
               ["inward", `In (${storeTxs.filter((t) => t.txType === "inward").length})`],
               ["issue", `Iss (${storeTxs.filter((t) => t.txType === "issue").length})`],
               ["return", `Ret (${storeTxs.filter((t) => t.txType === "return").length})`],
+              ["weft", `Weft Setup (${fabricItems.length})`],
             ] as [StoreTab, string][]
           ).map(([key, label]) => (
             <Button
@@ -485,7 +620,7 @@ export const StoreModule: React.FC = () => {
               type="button"
               variant={tab === key ? "default" : "outline"}
               size="sm"
-              className="h-7 text-[11px] px-1 truncate"
+              className="h-7 text-[11px] px-1.5 truncate"
               onClick={() => setTab(key)}
             >
               {label}
@@ -609,18 +744,14 @@ export const StoreModule: React.FC = () => {
                     <td className="font-medium truncate max-w-[160px]">{it.record.name}</td>
                     <td className="whitespace-nowrap">{it.category}</td>
                     <td className="whitespace-nowrap">{it.rack || "-"}</td>
-                    <td className="text-right font-mono tabular-nums">
-                      {formatNumber(it.opening)}
-                    </td>
+                    <td className="text-right font-mono tabular-nums">{fmtQty(it.opening)}</td>
                     <td className="text-right font-mono tabular-nums text-emerald-600">
-                      {formatNumber(it.inward)}
+                      {fmtQty(it.inward)}
                     </td>
                     <td className="text-right font-mono tabular-nums text-amber-600">
-                      {formatNumber(it.issued)}
+                      {fmtQty(it.issued)}
                     </td>
-                    <td className="text-right font-mono tabular-nums">
-                      {formatNumber(it.returned)}
-                    </td>
+                    <td className="text-right font-mono tabular-nums">{fmtQty(it.returned)}</td>
                     <td
                       className={`text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
                         it.status === "out"
@@ -630,7 +761,14 @@ export const StoreModule: React.FC = () => {
                             : "text-emerald-600"
                       }`}
                     >
-                      {formatNumber(it.balance)} {it.unit}
+                      <div>
+                        {fmtQty(it.balance)} {it.unit}
+                      </div>
+                      {isWeftCartonUnit(it.unit) && it.kgPerCarton > 0 && (
+                        <div className="text-[10px] font-normal text-muted-foreground">
+                          ≈ {formatNumber(it.balance * it.kgPerCarton, 2)} kg ({it.kgPerCarton}/ctn)
+                        </div>
+                      )}
                     </td>
                     <td className="text-right font-mono tabular-nums">
                       {formatNumber(it.minStock)}
@@ -692,6 +830,208 @@ export const StoreModule: React.FC = () => {
             </tbody>
           </table>
         </div>
+      ) : tab === "weft" ? (
+        <div className="space-y-2">
+          <div className="rounded border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-2 text-[11px]">
+            <div className="font-semibold text-indigo-900 dark:text-indigo-200">
+              Item-Wise Weft Yarn Setup (Auto Store Room Carton Deduction)
+            </div>
+            <div className="text-muted-foreground">
+              Har fabric item ke liye set karein ki weft me kaunsa yarn lagega aur per meter kitna
+              use hoga (g/mtr ya kg/mtr). Taka / meter production entry save hote hi machine-wise
+              beam se meter aur total meter ke hisab se yarn carton Store Room se automatic less
+              hoga.
+            </div>
+          </div>
+
+          <div className="rounded border bg-card overflow-x-auto">
+            <table className="w-full text-[11px]">
+              <thead className="bg-muted/50 border-b text-muted-foreground">
+                <tr>
+                  <th className="p-2 text-left font-medium">Fabric Item</th>
+                  <th className="p-2 text-left font-medium">Weft Yarn (Store / Stock)</th>
+                  <th className="p-2 text-right font-medium">Use / mtr</th>
+                  <th className="p-2 text-right font-medium">Wastage %</th>
+                  <th className="p-2 text-left font-medium">1,000 mtr Preview</th>
+                  <th className="p-2 text-center font-medium no-print">Save</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {fabricItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-4 text-center text-muted-foreground">
+                      No fabric items found in Item Master.
+                    </td>
+                  </tr>
+                ) : (
+                  fabricItems.map((fab) => {
+                    const ex = fab.details ?? {};
+                    const draft = weftDrafts[fab.id] ?? {
+                      yarnItemId: String(ex["weftYarnItemId"] ?? ""),
+                      perMeter: String(ex["weftYarnPerMeter"] ?? ""),
+                      perMeterUnit: (ex["weftYarnPerMeterUnit"] === "kg" ? "kg" : "g") as
+                        "g" | "kg",
+                      wastagePct: String(ex["weftWastagePct"] ?? "0"),
+                    };
+                    const setRowDraft = (patch: Partial<typeof draft>) =>
+                      setWeftDrafts((prev) => ({ ...prev, [fab.id]: { ...draft, ...patch } }));
+                    const previewRecipe = getWeftYarnRecipeForItem(
+                      {
+                        ...fab,
+                        details: {
+                          ...ex,
+                          weftYarnItemId: draft.yarnItemId,
+                          weftYarnPerMeter: Number(draft.perMeter) || 0,
+                          weftYarnPerMeterUnit: draft.perMeterUnit,
+                          weftWastagePct: Number(draft.wastagePct) || 0,
+                        },
+                      },
+                      masters,
+                    );
+                    const preview = calculateWeftYarnUsage(1000, previewRecipe);
+                    return (
+                      <tr key={fab.id} className="hover:bg-muted/20">
+                        <td className="p-2">
+                          <div className="font-medium">{fab.name}</div>
+                          <div className="text-[10px] font-mono text-muted-foreground">
+                            {fab.code}
+                            {ex["quality"] ? ` · ${String(ex["quality"])}` : ""}
+                          </div>
+                        </td>
+                        <td className="p-2 min-w-[200px]">
+                          <select
+                            value={draft.yarnItemId}
+                            onChange={(e) => setRowDraft({ yarnItemId: e.target.value })}
+                            className="h-7 w-full rounded border bg-background px-1.5 text-[11px]"
+                          >
+                            <option value="">-- Select Yarn --</option>
+                            {selectableWeftYarns.storeYarns.length > 0 && (
+                              <optgroup label="Store Room (Auto-Less from Store)">
+                                {selectableWeftYarns.storeYarns.map((y) => (
+                                  <option key={y.id} value={y.id}>
+                                    {y.name} ({String(y.details?.["unit"] || "Carton")}
+                                    {Number(y.details?.["kgPerCarton"] ?? 0) > 0
+                                      ? ` · ${Number(y.details?.["kgPerCarton"])} kg/ctn`
+                                      : ""}
+                                    )
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {selectableWeftYarns.stockYarns.length > 0 && (
+                              <optgroup label="Main Inventory Stock">
+                                {selectableWeftYarns.stockYarns.map((y) => (
+                                  <option key={y.id} value={y.id}>
+                                    {y.name} ({String(y.details?.["unit"] || "kg")})
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                          </select>
+                        </td>
+                        <td className="p-2">
+                          <div className="flex items-center justify-end gap-1">
+                            <Input
+                              type="number"
+                              step="0.001"
+                              value={draft.perMeter}
+                              onChange={(e) => setRowDraft({ perMeter: e.target.value })}
+                              placeholder="85"
+                              className="h-7 w-20 text-[11px] font-mono text-right"
+                            />
+                            <select
+                              value={draft.perMeterUnit}
+                              onChange={(e) =>
+                                setRowDraft({ perMeterUnit: e.target.value === "kg" ? "kg" : "g" })
+                              }
+                              className="h-7 rounded border bg-background px-1 text-[10px]"
+                            >
+                              <option value="g">g/m</option>
+                              <option value="kg">kg/m</option>
+                            </select>
+                          </div>
+                        </td>
+                        <td className="p-2 text-right">
+                          <Input
+                            type="number"
+                            step="0.1"
+                            value={draft.wastagePct}
+                            onChange={(e) => setRowDraft({ wastagePct: e.target.value })}
+                            className="h-7 w-16 ml-auto text-[11px] font-mono text-right"
+                          />
+                        </td>
+                        <td className="p-2 font-mono text-[10px]">
+                          {preview ? (
+                            <div>
+                              <span className="font-semibold">
+                                {formatNumber(preview.totalKg, 3)} kg
+                              </span>
+                              {preview.isCartonConverted ? (
+                                <span className="text-emerald-700 dark:text-emerald-400">
+                                  {" "}
+                                  = {formatNumber(preview.cartonsUsed, 3)} {preview.deductUnit}
+                                </span>
+                              ) : preview.needsKgPerCarton ? (
+                                <span className="text-amber-700 dark:text-amber-400">
+                                  {" "}
+                                  (set kg/ctn)
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground">Not configured</span>
+                          )}
+                        </td>
+                        <td className="p-2 text-center no-print">
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="h-7 text-[11px] px-2"
+                            onClick={() => void handleSaveWeftRecipe(fab)}
+                          >
+                            Save
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {autoWeftSummary.length > 0 && (
+            <div className="rounded border bg-card overflow-x-auto">
+              <div className="border-b px-2.5 py-1.5 text-[11px] font-semibold">
+                Auto Weft Consumption Summary (Deducted from Store Room)
+              </div>
+              <table className="w-full text-[11px] font-mono">
+                <thead className="bg-muted/40 border-b font-sans text-muted-foreground">
+                  <tr>
+                    <th className="p-2 text-left">Yarn Item</th>
+                    <th className="p-2 text-right">Takas</th>
+                    <th className="p-2 text-right">Total Meters</th>
+                    <th className="p-2 text-right">Total Weft (kg)</th>
+                    <th className="p-2 text-right">Total Deducted</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {autoWeftSummary.map((row) => (
+                    <tr key={row.itemId}>
+                      <td className="p-2 font-sans font-medium">{row.itemName}</td>
+                      <td className="p-2 text-right">{row.txCount}</td>
+                      <td className="p-2 text-right">{formatNumber(row.totalMeter)} mtr</td>
+                      <td className="p-2 text-right">{formatNumber(row.totalKg, 3)} kg</td>
+                      <td className="p-2 text-right font-semibold text-amber-700 dark:text-amber-400">
+                        -{fmtQty(row.totalDeductQty)} {row.unit}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       ) : (
         <div className="rounded border bg-card overflow-x-auto">
           <table className="w-full text-[11px]">
@@ -705,7 +1045,7 @@ export const StoreModule: React.FC = () => {
                 <th className="text-right font-medium">Rate</th>
                 <th className="text-right font-medium">Total</th>
                 <th className="text-left font-medium">
-                  {tab === "inward" ? "Supplier" : "Loom / Dept"}
+                  {tab === "inward" ? "Supplier" : "Loom / Party"}
                 </th>
                 <th className="text-left font-medium">Worker</th>
                 <th className="text-left font-medium">Note</th>
@@ -724,21 +1064,40 @@ export const StoreModule: React.FC = () => {
                   <tr key={tx.op.id} className="hover:bg-muted/30">
                     <td className="font-mono whitespace-nowrap">{tx.op.opDate}</td>
                     <td className="font-mono whitespace-nowrap">{tx.op.refNumber}</td>
-                    <td className="capitalize whitespace-nowrap">{tx.txType}</td>
+                    <td className="capitalize whitespace-nowrap">
+                      {tx.txType}
+                      {tx.autoWeft && (
+                        <span className="ml-1 inline-block rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 px-1 py-0.5 text-[9px] font-semibold uppercase">
+                          Auto Weft
+                        </span>
+                      )}
+                    </td>
                     <td className="font-medium truncate max-w-[150px]">{tx.itemName}</td>
                     <td className="text-right font-mono tabular-nums whitespace-nowrap">
-                      {formatNumber(tx.qty)} {tx.unit}
+                      {fmtQty(tx.qty)} {tx.unit}
+                      {tx.autoWeft && tx.weftKgUsed > 0 && tx.unit !== "kg" && (
+                        <div className="text-[9px] text-muted-foreground">
+                          {formatNumber(tx.weftKgUsed, 3)} kg
+                        </div>
+                      )}
                     </td>
                     <td className="text-right font-mono tabular-nums">{formatNumber(tx.rate)}</td>
                     <td className="text-right font-mono tabular-nums">{formatINR(tx.total)}</td>
                     <td className="truncate max-w-[120px]">{tx.target || "-"}</td>
                     <td className="truncate max-w-[100px]">{tx.worker || "-"}</td>
-                    <td className="truncate max-w-[120px]">{tx.note || "-"}</td>
+                    <td className="truncate max-w-[180px]" title={tx.note}>
+                      {tx.note || "-"}
+                    </td>
                     <td className="text-center no-print">
                       <Button
                         variant="ghost"
                         size="icon"
                         className="h-6 w-6 text-destructive"
+                        title={
+                          tx.autoWeft
+                            ? "Delete Taka to reverse auto-weft entry cleanly"
+                            : "Delete entry"
+                        }
                         onClick={() => void handleDeleteTx(tx)}
                       >
                         <Trash2 className="h-3 w-3" />
@@ -850,13 +1209,24 @@ export const StoreModule: React.FC = () => {
                 className="no-spin h-7 text-xs font-mono text-right"
               />
             </div>
-            <div className="col-span-2">
+            <div>
               <Label className="text-[10px]">Std Rate (INR)</Label>
               <Input
                 type="number"
                 step="0.01"
                 value={itemRate}
                 onChange={(e) => setItemRate(e.target.value)}
+                className="no-spin h-7 text-xs font-mono text-right"
+              />
+            </div>
+            <div>
+              <Label className="text-[10px]">Kg / Carton (Weft Auto-Less)</Label>
+              <Input
+                type="number"
+                step="0.01"
+                value={itemKgPerCarton}
+                onChange={(e) => setItemKgPerCarton(e.target.value)}
+                placeholder="e.g. 25"
                 className="no-spin h-7 text-xs font-mono text-right"
               />
             </div>

@@ -20,12 +20,18 @@ import { toast } from "sonner";
 import { todayISO, useERP } from "@/contexts/ERPContext";
 import {
   calculateTakaAverageWet,
+  calculateWeftYarnUsage,
   computeBeamProductionStats,
+  computeBeamShortagePct,
+  computeKarigarWeavingSalary,
+  computeMeterPerKgAverage,
   findActiveBeamForMachine,
   formatINR,
   formatNumber,
   formatUnitLabel,
+  getWeftYarnRecipeForItem,
   normalizeMachineKey,
+  resolveItemForTaka,
   round2,
 } from "@/lib/erp-math";
 import { downloadCSV, downloadExcel, parseCSV, triggerPrint } from "@/lib/export-utils";
@@ -127,6 +133,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
   const [bulkCount, setBulkCount] = useState(5);
   const [bulkMeter, setBulkMeter] = useState(120);
   const [bulkWeight, setBulkWeight] = useState(12);
+  const [bulkItemId, setBulkItemId] = useState("");
   const [bulkQuality, setBulkQuality] = useState("60x60 Cotton Cambric");
   const [bulkMachine, setBulkMachine] = useState("");
 
@@ -137,10 +144,21 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
   // Production / Job Work / QC / Dispatch form
   const [opModal, setOpModal] = useState(false);
   const [opForm, setOpForm] = useState<Record<string, unknown>>({});
+  const [karigarRatePerMtr, setKarigarRatePerMtr] = useState(2.5);
+  const [patiaMonth, setPatiaMonth] = useState(todayISO().slice(0, 7));
 
   const itemsMaster = useMemo(
     () => masters.filter((m) => m.masterType === "item" && m.active),
     [masters],
+  );
+  const fabricItemsMaster = useMemo(
+    () =>
+      itemsMaster.filter((m) => {
+        if (m.subType === "store") return false;
+        const cat = String(m.details?.["category"] || "").toLowerCase();
+        return !cat.includes("yarn") && !cat.includes("cone") && !cat.includes("packing");
+      }),
+    [itemsMaster],
   );
   const looms = useMemo(
     () =>
@@ -439,6 +457,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 <th className="p-2.5 text-right">Initial mtr</th>
                 <th className="p-2.5 text-right">Produced / Takas</th>
                 <th className="p-2.5 text-right">Remaining mtr</th>
+                <th className="p-2.5 text-right">Shortage %</th>
                 <th className="p-2.5 text-right">Net Wt (kg)</th>
                 <th className="p-2.5 text-left">Status</th>
                 <th className="p-2.5 text-right no-print">Actions</th>
@@ -447,7 +466,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
             <tbody className="divide-y">
               {filteredBeams.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="p-8 text-center text-muted-foreground">
+                  <td colSpan={11} className="p-8 text-center text-muted-foreground">
                     No beam records found. Beams auto-add when saved from Purchase challan/bill.
                   </td>
                 </tr>
@@ -492,6 +511,22 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                       </td>
                       <td className="p-2.5 text-right font-mono font-semibold">
                         {formatNumber(b.currentMeter)}
+                      </td>
+                      <td className="p-2.5 text-right font-mono">
+                        {(() => {
+                          const shPct = computeBeamShortagePct(b.initialMeter, stat.producedMeter);
+                          return (
+                            <span
+                              className={
+                                b.status === "Completed" && shPct > 2
+                                  ? "text-destructive font-semibold"
+                                  : "text-muted-foreground"
+                              }
+                            >
+                              {formatNumber(shPct)}%
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="p-2.5 text-right font-mono">{formatNumber(b.netWeight)}</td>
                       <td className="p-2.5">{b.status}</td>
@@ -752,6 +787,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
     const openNewTaka = () => {
       const defaultMachine = looms[0]?.code || "LM-01";
       const loadedBeam = findActiveBeamForMachine(beams, defaultMachine);
+      const firstFabric = fabricItemsMaster[0];
       setEditTaka(null);
       setTakaForm({
         takaNumber: `TK-${String(takas.length + 1).padStart(4, "0")}`,
@@ -763,7 +799,9 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
         netWeight: 11.9,
         machineNumber: defaultMachine,
         beamNumber: loadedBeam?.beamNumber || "",
-        quality: "60x60 Cotton Cambric",
+        itemId: firstFabric?.id || "",
+        itemName: firstFabric?.name || "",
+        quality: firstFabric?.name || "60x60 Cotton Cambric",
         design: "Plain",
         colour: "Grey",
         godown: godowns[0]?.name || "Main Godown",
@@ -807,6 +845,8 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
           ...(takaForm["quality"] ? { quality: String(takaForm["quality"]) } : {}),
           ...(takaForm["godown"] ? { godown: String(takaForm["godown"]) } : {}),
           details: {
+            ...(takaForm["itemId"] ? { itemId: String(takaForm["itemId"]) } : {}),
+            ...(takaForm["itemName"] ? { itemName: String(takaForm["itemName"]) } : {}),
             design: takaForm["design"] || "",
             colour: takaForm["colour"] || "",
             grossWeight: Number(takaForm["grossWeight"] ?? 0),
@@ -820,7 +860,21 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
             remarks: takaForm["remarks"] || "",
           },
         });
-        toast.success("Taka saved");
+        const matchedItem = resolveItemForTaka(masters, {
+          quality: String(takaForm["quality"] || ""),
+          details: { itemId: takaForm["itemId"], itemName: takaForm["itemName"] },
+        });
+        const weftPreview = appPrefs.autoDeductWeftYarnOnTaka
+          ? calculateWeftYarnUsage(
+              Number(takaForm["meter"] ?? 0),
+              getWeftYarnRecipeForItem(matchedItem, masters),
+            )
+          : null;
+        toast.success(
+          weftPreview
+            ? `Taka saved · Weft auto-less: -${formatNumber(weftPreview.deductQty, 3)} ${weftPreview.deductUnit} (${weftPreview.yarnItemName})`
+            : "Taka saved",
+        );
         setTakaModal(false);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Failed to save Taka");
@@ -831,6 +885,8 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
       e.preventDefault();
       const targetMachine = bulkMachine.trim() || looms[0]?.code || "LM-01";
       const loadedBeam = findActiveBeamForMachine(beams, targetMachine);
+      const selectedBulkItem = fabricItemsMaster.find((m) => m.id === bulkItemId);
+      const effectiveQuality = selectedBulkItem?.name || bulkQuality;
       const startNum = takas.length + 1;
       const batchItems = Array.from({ length: Math.min(50, Math.max(1, bulkCount)) }, (_, i) => ({
         takaNumber: `TK-${String(startNum + i).padStart(4, "0")}`,
@@ -841,14 +897,26 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
         averageWet: calculateTakaAverageWet(bulkWeight, bulkMeter),
         machineNumber: targetMachine,
         ...(loadedBeam ? { beamNumber: loadedBeam.beamNumber } : {}),
-        quality: bulkQuality,
+        quality: effectiveQuality,
         godown: godowns[0]?.name || "Main Godown",
-        details: { design: "Plain", colour: "Grey", grade: "A", grossWeight: bulkWeight },
+        details: {
+          ...(selectedBulkItem
+            ? { itemId: selectedBulkItem.id, itemName: selectedBulkItem.name }
+            : {}),
+          design: "Plain",
+          colour: "Grey",
+          grade: "A",
+          grossWeight: bulkWeight,
+        },
       }));
       try {
         const savedCount = await bulkSaveTakas(batchItems);
+        const totalMtr = round2(savedCount * bulkMeter);
+        const weftPreview = appPrefs.autoDeductWeftYarnOnTaka
+          ? calculateWeftYarnUsage(totalMtr, getWeftYarnRecipeForItem(selectedBulkItem, masters))
+          : null;
         toast.success(
-          `Bulk created ${savedCount} Takas on ${targetMachine}${loadedBeam ? ` (Beam ${loadedBeam.beamNumber})` : ""}`,
+          `Bulk created ${savedCount} Takas on ${targetMachine}${loadedBeam ? ` (Beam ${loadedBeam.beamNumber})` : ""}${weftPreview ? ` · Weft -${formatNumber(weftPreview.deductQty, 3)} ${weftPreview.deductUnit}` : ""}`,
         );
         setBulkTakaModal(false);
       } catch (err) {
@@ -1265,7 +1333,30 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 </select>
               </div>
               <div>
-                <Label className="text-xs">Quality</Label>
+                <Label className="text-xs">Item / Quality</Label>
+                <select
+                  value={String(takaForm["itemId"] || "")}
+                  onChange={(e) => {
+                    const it = fabricItemsMaster.find((m) => m.id === e.target.value);
+                    setTakaForm((p) => ({
+                      ...p,
+                      itemId: it?.id || "",
+                      itemName: it?.name || "",
+                      ...(it ? { quality: it.name } : {}),
+                    }));
+                  }}
+                  className="h-8 w-full rounded border bg-background px-2 text-xs"
+                >
+                  <option value="">-- Custom / Quality --</option>
+                  {fabricItemsMaster.map((it) => (
+                    <option key={it.id} value={it.id}>
+                      {it.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <Label className="text-xs">Quality Label</Label>
                 <Input
                   value={String(takaForm["quality"] || "")}
                   onChange={(e) => setTakaForm((p) => ({ ...p, quality: e.target.value }))}
@@ -1399,6 +1490,54 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   className="h-8 text-xs font-mono"
                 />
               </div>
+              {(() => {
+                const matchedItem = resolveItemForTaka(masters, {
+                  quality: String(takaForm["quality"] || ""),
+                  details: { itemId: takaForm["itemId"], itemName: takaForm["itemName"] },
+                });
+                const recipe = getWeftYarnRecipeForItem(matchedItem, masters);
+                const previewWeft = calculateWeftYarnUsage(Number(takaForm["meter"] ?? 0), recipe);
+                const matchedBeam = beams.find(
+                  (b) =>
+                    b.beamNumber.trim().toLowerCase() ===
+                    String(takaForm["beamNumber"] || "")
+                      .trim()
+                      .toLowerCase(),
+                );
+                if (!previewWeft && !matchedBeam) return null;
+                return (
+                  <div className="col-span-2 sm:col-span-4 rounded border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/40 dark:bg-indigo-950/20 px-2.5 py-1.5 text-[11px] font-mono space-y-0.5">
+                    {matchedBeam && (
+                      <div>
+                        Beam ({matchedBeam.beamNumber}): {formatNumber(matchedBeam.currentMeter)} −{" "}
+                        {formatNumber(Number(takaForm["meter"] ?? 0))} ={" "}
+                        <strong>
+                          {formatNumber(
+                            Math.max(0, matchedBeam.currentMeter - Number(takaForm["meter"] ?? 0)),
+                          )}{" "}
+                          mtr
+                        </strong>
+                      </div>
+                    )}
+                    {previewWeft && appPrefs.autoDeductWeftYarnOnTaka ? (
+                      <div className="text-indigo-800 dark:text-indigo-200">
+                        Weft Auto-Less ({previewWeft.yarnItemName}):{" "}
+                        <strong>{formatNumber(previewWeft.totalKg, 3)} kg</strong>
+                        {previewWeft.isCartonConverted ? (
+                          <>
+                            {" "}
+                            ={" "}
+                            <strong>
+                              {formatNumber(previewWeft.cartonsUsed, 3)} {previewWeft.deductUnit}
+                            </strong>
+                          </>
+                        ) : null}{" "}
+                        from {previewWeft.source === "store" ? "Store Room" : "Stock Ledger"}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })()}
               <div className="col-span-2 sm:col-span-4 flex justify-end gap-2 border-t pt-3">
                 <Button
                   type="button"
@@ -1433,6 +1572,25 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                   onChange={(e) => setBulkCount(Number(e.target.value))}
                   className="h-8 text-xs font-mono"
                 />
+              </div>
+              <div>
+                <Label className="text-xs">Fabric Item (for Weft Auto-Less)</Label>
+                <select
+                  value={bulkItemId}
+                  onChange={(e) => {
+                    const it = fabricItemsMaster.find((m) => m.id === e.target.value);
+                    setBulkItemId(e.target.value);
+                    if (it) setBulkQuality(it.name);
+                  }}
+                  className="h-8 w-full rounded border bg-background px-2 text-xs"
+                >
+                  <option value="">-- Select Item (Optional) --</option>
+                  {fabricItemsMaster.map((it) => (
+                    <option key={it.id} value={it.id}>
+                      {it.name}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
                 <Label className="text-xs">Quality</Label>
@@ -1482,13 +1640,36 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                 </datalist>
                 {(() => {
                   const matched = findActiveBeamForMachine(beams, bulkMachine);
+                  const totalBulkMtr = round2(Math.min(50, Math.max(1, bulkCount)) * bulkMeter);
+                  const selItem = fabricItemsMaster.find((m) => m.id === bulkItemId);
+                  const weftPrev = appPrefs.autoDeductWeftYarnOnTaka
+                    ? calculateWeftYarnUsage(
+                        totalBulkMtr,
+                        getWeftYarnRecipeForItem(selItem, masters),
+                      )
+                    : null;
                   return (
-                    <div
-                      className={`mt-1 text-[11px] font-mono ${matched ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}`}
-                    >
-                      {matched
-                        ? `Linked Beam: ${matched.beamNumber} (${formatNumber(matched.currentMeter)} mtr rem)`
-                        : "Is machine par koi active beam loaded nahi hai"}
+                    <div className="mt-1 space-y-0.5 text-[11px] font-mono">
+                      <div
+                        className={
+                          matched
+                            ? "text-emerald-700 dark:text-emerald-400"
+                            : "text-amber-700 dark:text-amber-400"
+                        }
+                      >
+                        {matched
+                          ? `Linked Beam: ${matched.beamNumber} (${formatNumber(matched.currentMeter)} − ${formatNumber(totalBulkMtr)} = ${formatNumber(Math.max(0, matched.currentMeter - totalBulkMtr))} mtr)`
+                          : "Is machine par koi active beam loaded nahi hai"}
+                      </div>
+                      {weftPrev && (
+                        <div className="text-indigo-700 dark:text-indigo-300">
+                          Weft Auto-Less ({weftPrev.yarnItemName}):{" "}
+                          {formatNumber(weftPrev.totalKg, 3)} kg
+                          {weftPrev.isCartonConverted
+                            ? ` (${formatNumber(weftPrev.cartonsUsed, 3)} ${weftPrev.deductUnit})`
+                            : ""}
+                        </div>
+                      )}
                     </div>
                   );
                 })()}
@@ -1772,8 +1953,15 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                       };
                     }),
                   );
+                  const totalScanMtr = round2(valid.reduce((s, r) => s + Number(r.meter || 0), 0));
+                  const scanWeftPreview = appPrefs.autoDeductWeftYarnOnTaka
+                    ? calculateWeftYarnUsage(
+                        totalScanMtr,
+                        getWeftYarnRecipeForItem(selectedScanItem, masters),
+                      )
+                    : null;
                   toast.success(
-                    `Saved ${saved} Taka(s) as "${commonQuality}" — machine-wise counted in ${linkedBeamsSet.size} Beam(s)`,
+                    `Saved ${saved} Taka(s) as "${commonQuality}" — ${linkedBeamsSet.size} Beam(s) updated${scanWeftPreview ? ` · Weft -${formatNumber(scanWeftPreview.deductQty, 3)} ${scanWeftPreview.deductUnit} (${scanWeftPreview.yarnItemName})` : ""}`,
                   );
                   if (unlinkedScanRows.length > 0) {
                     toast.warning(
@@ -2130,6 +2318,49 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     </div>
                   )}
 
+                  {/* Total Meter-wise Weft Yarn Store Room Auto-Deduction Preview */}
+                  {(() => {
+                    const totalM = round2(
+                      scanRows
+                        .filter((r) => r.serialNo.trim() && r.meter > 0)
+                        .reduce((s, r) => s + Number(r.meter || 0), 0),
+                    );
+                    if (totalM <= 0 || !selectedScanItem) return null;
+                    const recipe = getWeftYarnRecipeForItem(selectedScanItem, masters);
+                    const weftPrev = calculateWeftYarnUsage(totalM, recipe);
+                    if (!weftPrev) {
+                      return (
+                        <div className="rounded-md border border-dashed bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+                          Item &ldquo;{selectedScanItem.name}&rdquo; ({formatNumber(totalM)} mtr) ke
+                          liye weft yarn recipe set nahi hai. Store Room &rarr; Weft Setup ya Item
+                          Master me set karein.
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="rounded-md border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/40 dark:bg-indigo-950/20 px-3 py-2 text-[11px] font-mono space-y-0.5">
+                        <div className="font-sans font-semibold text-indigo-900 dark:text-indigo-200">
+                          Total Meter-wise Weft Yarn Auto-Less Preview (
+                          {weftPrev.source === "store" ? "Store Room" : "Stock Ledger"})
+                        </div>
+                        <div>
+                          {formatNumber(totalM)} mtr ({selectedScanItem.name}) &rarr;{" "}
+                          <strong>{formatNumber(weftPrev.totalKg, 3)} kg</strong>{" "}
+                          {weftPrev.yarnItemName}
+                          {weftPrev.isCartonConverted ? (
+                            <>
+                              {" "}
+                              &divide; {weftPrev.kgPerCarton} kg/ctn ={" "}
+                              <strong className="text-indigo-700 dark:text-indigo-300">
+                                {formatNumber(weftPrev.cartonsUsed, 3)} {weftPrev.deductUnit}
+                              </strong>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <div className="flex justify-end gap-2 border-t pt-3">
                     <Button
                       type="button"
@@ -2145,7 +2376,7 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                       disabled={scanRows.length === 0 || !selectedScanItem}
                       onClick={() => void handleConfirmScannedTakas()}
                     >
-                      Save {scanRows.length} Takas &amp; Less Beam mtr
+                      Save {scanRows.length} Takas, Less Beam &amp; Weft
                     </Button>
                   </div>
                 </div>
@@ -2587,7 +2818,9 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
       targetMeter: 140,
       wastagePct: 1.5,
       autoCreateTaka: true,
-      quality: "60x60 Cotton Cambric",
+      itemId: fabricItemsMaster[0]?.id || "",
+      itemName: fabricItemsMaster[0]?.name || "",
+      quality: fabricItemsMaster[0]?.name || "60x60 Cotton Cambric",
       jobWorker: "",
       process: "Dyeing",
       issuedMeter: 500,
@@ -2631,7 +2864,12 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
           beamNumber: String(opForm["beamNumber"] || ""),
           quality: String(opForm["quality"] || ""),
           godown: godowns[0]?.name || "Main Godown",
-          details: { shift: opForm["shift"] || "Day", worker: opForm["operator"] || "" },
+          details: {
+            ...(opForm["itemId"] ? { itemId: String(opForm["itemId"]) } : {}),
+            ...(opForm["itemName"] ? { itemName: String(opForm["itemName"]) } : {}),
+            shift: opForm["shift"] || "Day",
+            worker: opForm["operator"] || "",
+          },
         });
       }
 
@@ -2878,6 +3116,129 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
         </table>
       </div>
 
+      {mode === "production" && (
+        <div className="rounded-lg border bg-card overflow-x-auto">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs">
+            <div>
+              <span className="font-semibold">
+                Patia Weaving Register &amp; Karigar Salary Summary
+              </span>
+              <span className="ml-2 text-[11px] text-muted-foreground">
+                Formula: Salary = SUM(Taka mtr) × Beam Rate · Avg mtr/kg = SUM(mtr) / SUM(wt)
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1">
+                <Label className="text-[10px]">Month</Label>
+                <Input
+                  type="month"
+                  value={patiaMonth}
+                  onChange={(e) => setPatiaMonth(e.target.value)}
+                  className="h-7 w-32 text-[11px] font-mono"
+                />
+              </div>
+              <div className="flex items-center gap-1">
+                <Label className="text-[10px]">Rate/mtr (₹)</Label>
+                <Input
+                  type="number"
+                  step="0.1"
+                  value={karigarRatePerMtr}
+                  onChange={(e) => setKarigarRatePerMtr(Number(e.target.value))}
+                  className="h-7 w-20 text-[11px] font-mono text-right"
+                />
+              </div>
+            </div>
+          </div>
+          {(() => {
+            const byMachine = new Map<
+              string,
+              { machine: string; takas: number; mtr: number; weight: number; beamNos: Set<string> }
+            >();
+            for (const tk of takas) {
+              if (tk.status === "Cancelled") continue;
+              if (patiaMonth && !tk.takaDate.startsWith(patiaMonth)) continue;
+              const mKey = tk.machineNumber || "Unassigned";
+              const prev = byMachine.get(mKey) ?? {
+                machine: mKey,
+                takas: 0,
+                mtr: 0,
+                weight: 0,
+                beamNos: new Set<string>(),
+              };
+              prev.takas += 1;
+              prev.mtr = round2(prev.mtr + Number(tk.meter || 0));
+              prev.weight = round2(prev.weight + Number(tk.netWeight || 0));
+              if (tk.beamNumber) prev.beamNos.add(tk.beamNumber);
+              byMachine.set(mKey, prev);
+            }
+            const rows = Array.from(byMachine.values()).sort((a, b) =>
+              a.machine.localeCompare(b.machine),
+            );
+            const totMtr = round2(rows.reduce((s, r) => s + r.mtr, 0));
+            const totWt = round2(rows.reduce((s, r) => s + r.weight, 0));
+            const totSalary = computeKarigarWeavingSalary(totMtr, karigarRatePerMtr);
+            return (
+              <table className="w-full text-xs">
+                <thead className="bg-muted/40 border-b text-muted-foreground">
+                  <tr>
+                    <th className="p-2 text-left">Loom / Machine</th>
+                    <th className="p-2 text-left">Beam(s)</th>
+                    <th className="p-2 text-right">Takas</th>
+                    <th className="p-2 text-right">Total Meters</th>
+                    <th className="p-2 text-right">Total Wt (kg)</th>
+                    <th className="p-2 text-right">Avg mtr/kg</th>
+                    <th className="p-2 text-right">Weaving Salary</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y font-mono">
+                  {rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="p-4 text-center font-sans text-muted-foreground">
+                        No non-cancelled Taka entries in {patiaMonth || "selected period"}.
+                      </td>
+                    </tr>
+                  ) : (
+                    <>
+                      {rows.map((r) => (
+                        <tr key={r.machine}>
+                          <td className="p-2 font-semibold">{r.machine}</td>
+                          <td className="p-2 font-sans text-[11px]">
+                            {[...r.beamNos].join(", ") || "—"}
+                          </td>
+                          <td className="p-2 text-right">{r.takas}</td>
+                          <td className="p-2 text-right">{formatNumber(r.mtr)}</td>
+                          <td className="p-2 text-right">{formatNumber(r.weight)}</td>
+                          <td className="p-2 text-right">
+                            {formatNumber(computeMeterPerKgAverage(r.mtr, r.weight))}
+                          </td>
+                          <td className="p-2 text-right font-semibold text-emerald-700 dark:text-emerald-300">
+                            {formatINR(computeKarigarWeavingSalary(r.mtr, karigarRatePerMtr))}
+                          </td>
+                        </tr>
+                      ))}
+                      <tr className="bg-muted/30 font-semibold">
+                        <td colSpan={2} className="p-2 font-sans">
+                          Total ({patiaMonth || "All"})
+                        </td>
+                        <td className="p-2 text-right">{rows.reduce((s, r) => s + r.takas, 0)}</td>
+                        <td className="p-2 text-right">{formatNumber(totMtr)}</td>
+                        <td className="p-2 text-right">{formatNumber(totWt)}</td>
+                        <td className="p-2 text-right">
+                          {formatNumber(computeMeterPerKgAverage(totMtr, totWt))}
+                        </td>
+                        <td className="p-2 text-right text-emerald-700 dark:text-emerald-300">
+                          {formatINR(totSalary)}
+                        </td>
+                      </tr>
+                    </>
+                  )}
+                </tbody>
+              </table>
+            );
+          })()}
+        </div>
+      )}
+
       {mode === "production" && deliveredTakasList.length > 0 && (
         <div className="rounded-lg border bg-card overflow-x-auto">
           <div className="border-b px-3 py-2 text-xs font-semibold flex items-center justify-between">
@@ -3038,6 +3399,29 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                     className="h-8 text-xs font-mono"
                   />
                 </div>
+                <div>
+                  <Label className="text-xs">Fabric Item (for Weft Auto-Less)</Label>
+                  <select
+                    value={String(opForm["itemId"] || "")}
+                    onChange={(e) => {
+                      const it = fabricItemsMaster.find((m) => m.id === e.target.value);
+                      setOpForm((p) => ({
+                        ...p,
+                        itemId: it?.id || "",
+                        itemName: it?.name || "",
+                        ...(it ? { quality: it.name } : {}),
+                      }));
+                    }}
+                    className="h-8 w-full rounded border bg-background px-2 text-xs"
+                  >
+                    <option value="">-- Select Item --</option>
+                    {fabricItemsMaster.map((it) => (
+                      <option key={it.id} value={it.id}>
+                        {it.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div className="col-span-2">
                   <label className="inline-flex items-center gap-2">
                     <input
@@ -3047,8 +3431,33 @@ export const TextileOpsModule: React.FC<{ mode: OpsMode }> = ({ mode }) => {
                         setOpForm((p) => ({ ...p, autoCreateTaka: e.target.checked }))
                       }
                     />
-                    Auto-create Taka & deduct Beam balance mtr
+                    Auto-create Taka, deduct Beam balance mtr &amp; auto-less Weft Yarn
                   </label>
+                  {Boolean(opForm["autoCreateTaka"]) &&
+                    (() => {
+                      const mtr = Number(opForm["meterProduced"] ?? 0);
+                      const matchedItem = resolveItemForTaka(masters, {
+                        quality: String(opForm["quality"] || ""),
+                        details: { itemId: opForm["itemId"], itemName: opForm["itemName"] },
+                      });
+                      const weftPrev = appPrefs.autoDeductWeftYarnOnTaka
+                        ? calculateWeftYarnUsage(
+                            mtr,
+                            getWeftYarnRecipeForItem(matchedItem, masters),
+                          )
+                        : null;
+                      if (!weftPrev) return null;
+                      return (
+                        <div className="mt-1 rounded border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/40 dark:bg-indigo-950/20 px-2 py-1 text-[11px] font-mono text-indigo-800 dark:text-indigo-200">
+                          Weft Auto-Less ({weftPrev.yarnItemName}):{" "}
+                          <strong>{formatNumber(weftPrev.totalKg, 3)} kg</strong>
+                          {weftPrev.isCartonConverted
+                            ? ` (${formatNumber(weftPrev.cartonsUsed, 3)} ${weftPrev.deductUnit})`
+                            : ""}{" "}
+                          from {weftPrev.source === "store" ? "Store Room" : "Stock Ledger"}
+                        </div>
+                      );
+                    })()}
                 </div>
               </>
             )}
